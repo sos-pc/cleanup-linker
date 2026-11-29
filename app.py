@@ -1786,17 +1786,19 @@ def _arr_candidate_paths(paths: list[str]) -> list[str]:
     return list(paths) + sorted(liens)
 
 
-def _locate_inode(inode: int, hashes: set[str]) -> str | None:
+def _torrent_names(hashes: set[str], inodes: set[int]) -> dict[int, dict[str, bool]]:
     """
-    Cherche un lien vers l'inode dans les torrents qui le portaient, là où ils
+    Les noms de ces inodes dans les torrents qui les portaient, là où ces torrents
     sont maintenant : un changement de catégorie qBittorrent déplace leurs données,
-    et l'index ne le saura qu'à la sync suivante.
+    et l'index ne le saura qu'à la sync suivante. Pour chaque nom : est-il dans la
+    corbeille, c'est-à-dire tenu seulement par des torrents en corbeille ?
 
     Lève une exception si qBittorrent ne répond pas : l'appelant doit pouvoir
     distinguer « introuvable » de « impossible à vérifier ».
     """
-    if not hashes:
-        return None
+    noms: dict[int, dict[str, bool]] = {}
+    if not hashes or not inodes:
+        return noms
     with qbit_session() as s:
         r = s.get(
             f"{QBIT_URL}/api/v2/torrents/info",
@@ -1807,23 +1809,27 @@ def _locate_inode(inode: int, hashes: set[str]) -> str | None:
         torrents = r.json()
 
     for t in torrents:
+        en_corbeille = t.get("category") == TARGET_CAT
         racine = torrent_root(t)
         if os.path.isfile(racine):
             fichiers: list[str] = [racine]
         else:
             fichiers = [
                 os.path.join(dossier, nom)
-                for dossier, _, noms in os.walk(racine)
-                for nom in noms
+                for dossier, _, contenu in os.walk(racine)
+                for nom in contenu
                 if os.path.splitext(nom)[1].lower() in VIDEO_EXTENSIONS
             ]
         for f in fichiers:
             try:
-                if os.lstat(f).st_ino == inode:
-                    return f
+                inode = os.lstat(f).st_ino
             except OSError:
                 continue
-    return None
+            if inode in inodes:
+                par_nom = noms.setdefault(inode, {})
+                # Un nom que tient aussi un torrent hors corbeille n'est pas dans la corbeille.
+                par_nom[f] = par_nom.get(f, True) and en_corbeille
+    return noms
 
 
 def _moved_paths(paths: list[str]) -> set[str]:
@@ -1842,10 +1848,22 @@ def _moved_paths(paths: list[str]) -> set[str]:
     de liens connus encore présents, un lien est apparu ailleurs depuis la sync :
     le fichier vit sous un autre nom.
 
-    Quand aucun lien connu ne subsiste — torrent et hardlink *arr déplacés tous les
-    deux —, on cherche l'inode à l'emplacement actuel des torrents. Si qBittorrent
-    ne répond pas, le doute profite au fichier : le chemin est rendu comme déplacé
-    et rien n'est fait.
+    Sauf quand ce nom est dans la corbeille et que le chemin disparu est dans
+    /data/Media. Jellyfin envoie un ItemDeleted par épisode, l'un après l'autre :
+    le premier met le pack en corbeille, ATM déplace ses données, et chaque
+    épisode suivant a un nom de plus, celui de la corbeille. Compté comme une vie
+    ailleurs, il faisait ignorer onze épisodes de Fool Night sur douze
+    (2026-11-28) : Sonarr gardait leurs fiches, toujours suivies. La corbeille ne
+    déplace que des noms de téléchargement, jamais ceux de /data/Media : pour un
+    nom de /data/Media disparu, un nom dans la corbeille n'est pas sa nouvelle
+    place. Un nom de téléchargement disparu, lu par une bibliothèque posée sur
+    son dossier, peut au contraire être celui que la corbeille vient de déplacer :
+    il reste ignoré.
+
+    Les noms inconnus de l'index se cherchent à l'emplacement actuel des torrents
+    de l'inode, ce qui sert aussi quand aucun lien connu ne subsiste — torrent et
+    hardlink *arr déplacés tous les deux. Si qBittorrent ne répond pas, le doute
+    profite au fichier : le chemin est rendu comme déplacé et rien n'est fait.
     """
     disparus_par_inode: dict[int, list[str]] = {}
     connus: dict[int, set[str]] = {}
@@ -1870,33 +1888,57 @@ def _moved_paths(paths: list[str]) -> set[str]:
                         hashes.setdefault(inode, set()).add(r["torrent_hash"])
 
     # lstat : on compte des hardlinks, un lien symbolique n'en est pas un.
-    deplaces: set[str] = set()
+    presents: dict[int, list[str]] = {}
+    liens: dict[int, int] = {}
     for inode, chemins in connus.items():
-        presents = []
+        presents[inode] = []
         for chemin in chemins:
             try:
-                if os.lstat(chemin).st_ino == inode:
-                    presents.append(chemin)
+                st = os.lstat(chemin)
             except OSError:
                 continue
+            if st.st_ino == inode:
+                presents[inode].append(chemin)
+                liens[inode] = st.st_nlink
 
-        sonde = presents[0] if presents else None
-        if sonde is None:
-            try:
-                sonde = _locate_inode(inode, hashes.get(inode, set()))
-            except Exception as e:
-                log.warning("  qBit injoignable, inode %d présumé déplacé : %s", inode, e)
-                deplaces.update(disparus_par_inode[inode])
-                continue
+    # Un nom que l'index ne connaît pas, ou plus aucun nom connu : on cherche dans les torrents.
+    a_chercher = {i for i in connus if not presents[i] or liens[i] > len(presents[i])}
+    trouves: dict[int, dict[str, bool]] = {}
+    erreur: Exception | None = None
+    torrents = {h for i in a_chercher for h in hashes.get(i, set())}
+    if torrents:
+        try:
+            trouves = _torrent_names(torrents, a_chercher)
+        except Exception as e:
+            erreur = e
+
+    media = _SYNC_MEDIA_ROOT.rstrip("/") + "/"
+    deplaces: set[str] = set()
+    par_la_corbeille = 0
+    for inode in a_chercher:
+        if erreur is not None and hashes.get(inode):
+            log.warning("  qBit injoignable, inode %d présumé déplacé : %s", inode, erreur)
+            deplaces.update(disparus_par_inode[inode])
+            continue
+        ailleurs = {n: corbeille for n, corbeille in trouves.get(inode, {}).items() if n not in presents[inode]}
+        n_liens = liens.get(inode)
+        if n_liens is None:
+            sonde = min(ailleurs, default=None)
             if sonde is None:
                 continue  # plus aucun lien nulle part : vraie suppression
-
-        try:
-            liens = os.lstat(sonde).st_nlink
-        except OSError:
-            continue
-        if liens > len(presents):
+            try:
+                n_liens = os.lstat(sonde).st_nlink
+            except OSError:
+                continue
+        en_corbeille = 0
+        if all(p.startswith(media) for p in disparus_par_inode[inode]):
+            en_corbeille = sum(1 for corbeille in ailleurs.values() if corbeille)
+        if n_liens - en_corbeille > len(presents[inode]):
             deplaces.update(disparus_par_inode[inode])
+        elif n_liens > len(presents[inode]):
+            par_la_corbeille += 1
+    if par_la_corbeille:
+        log.info("  %d fichier(s) dont l'autre nom est dans la corbeille : supprimés, pas déplacés", par_la_corbeille)
     return deplaces
 
 
@@ -6600,9 +6642,10 @@ def jellyfin_webhook():
     if not item_id:
         return jsonify({"error": "Champ 'ItemId' manquant"}), 400
 
-    # Supprimer une série ou une saison n'émet qu'un seul event, sur le conteneur —
-    # jamais un par épisode (vérifié en production). On remonte donc aux fichiers
-    # via jellyfin_series_id / jellyfin_season_id.
+    # Supprimer une série ou une saison émet un event par épisode, plus un pour la
+    # saison et un pour la série, l'un après l'autre (Jellyfin 12.4, Fool Night le
+    # 2026-11-28). Un conteneur remonte à ses fichiers via jellyfin_series_id /
+    # jellyfin_season_id.
     paths = _jellyfin_paths_for_item(item_id, item_type)
     resolution = "index"
 
