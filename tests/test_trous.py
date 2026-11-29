@@ -83,6 +83,7 @@ def stugo(monkeypatch, caplog):
                                                 {"quality": {"id": 3}, "allowed": True}],
                                       "minFormatScore": -20, "formatItems": []},
     }
+    etat["routes"] = routes  # un test peut en ajouter ou en remplacer
     qb = FauxQbit()
 
     @contextmanager
@@ -264,3 +265,96 @@ def test_chaque_saison_compte_depuis_sa_demande(stugo):
 def test_la_saison_demandee_a_l_instant_attend(stugo):
     stugo["demandes"] = [demande(il_y_a(2 * 86400), 2), demande(il_y_a(3600), 1)]
     assert app.run_season_holes(contexte()) == ([], 0)
+
+
+# ── Une MULTi n'est française que si son indexeur met le français dans ses MULTi ─────────────────────────────────────
+
+MULTI = "StuGo.S01.1080p.DSNP.WEB-DL.MULTI.AAC.2.0.H.264-OldT"
+FORMATS = [  # ceux du profil 7 de l'installation de référence
+    {"id": 20, "name": "MULTi", "specifications": [
+        {"implementation": "ReleaseTitleSpecification", "negate": False, "required": True,
+         "fields": [{"name": "value", "value": r"\b(Multi)(?![ ._-]?sub(s)?)(\b|\d)"}]}]},
+    {"id": 21, "name": "Not French", "specifications": [
+        {"implementation": "LanguageSpecification", "negate": False, "required": True,
+         "fields": [{"name": "value", "value": 2}, {"name": "exceptLanguage", "value": True}]},
+        {"implementation": "LanguageSpecification", "negate": True, "required": True,
+         "fields": [{"name": "value", "value": 2}, {"name": "exceptLanguage", "value": False}]}]},
+    {"id": 22, "name": "VFF", "specifications": [
+        {"implementation": "ReleaseTitleSpecification", "negate": False, "required": True,
+         "fields": [{"name": "value", "value": r"\b(VFF|TRUEFRENCH)\b"}]}]},
+    {"id": 18, "name": "Season Pack", "specifications": [
+        {"implementation": "ReleaseTypeSpecification", "negate": False, "required": False,
+         "fields": [{"name": "value", "value": 3}]},
+        {"implementation": "ReleaseTitleSpecification", "negate": False, "required": False,
+         "fields": [{"name": "value", "value": r"\b(int(egrale|égrale|égrales|egrales)?)(\b|\d)"}]}]},
+]
+INDEXEURS = [  # comme Prowlarr les synchronise : son numéro termine l'adresse
+    {"name": "C411 (Prowlarr)", "fields": [{"name": "baseUrl", "value": "http://prowlarr:9696/33/"},
+                                          {"name": "multiLanguages", "value": [-2, 2]}]},
+    {"name": "OldToonsWorld (API) (Prowlarr)", "fields": [{"name": "baseUrl", "value": "http://prowlarr:9696/14/"},
+                                                         {"name": "multiLanguages", "value": []}]},
+]
+
+
+def pack_multi(stugo, indexer_id, titre=MULTI):
+    """
+    Le seul pack de StuGo est une MULTi, sur l'indexeur donné. Le profil note MULTi +75, Not French -20, VFF +110. Le
+    parseur de Sonarr, sans l'indexeur, lit une MULTi en langue inconnue : 55 ; une MULTi VFF en français : 185.
+    """
+    vff = "VFF" in titre
+    stugo["packs"] = [dict(stugo["packs"][0], title=titre, indexer="?", indexerId=indexer_id)]
+    routes = stugo["routes"]
+    routes[("GET", "qualityprofile/7")] = dict(routes[("GET", "qualityprofile/7")], formatItems=[
+        {"format": 20, "score": 75}, {"format": 21, "score": -20}, {"format": 22, "score": 110}, {"format": 18, "score": 75}])
+    routes[("GET", "customformat")] = FORMATS
+    routes[("GET", "indexer")] = INDEXEURS
+    parse_de_base = routes[("GET", "parse")]
+
+    def parse(kwargs):
+        p = parse_de_base(kwargs)
+        if kwargs["params"]["title"] == titre:
+            p = dict(p, customFormats=[{"id": 20}, {"id": 22}] if vff else [{"id": 20}, {"id": 21}],
+                     customFormatScore=185 if vff else 55)
+            p["parsedEpisodeInfo"] = dict(p["parsedEpisodeInfo"], languages=[
+                {"id": 2, "name": "French"} if vff else {"id": 0, "name": "Unknown"}])
+        return p
+
+    routes[("GET", "parse")] = parse
+
+
+def test_une_multi_d_un_tracker_etranger_ne_comble_qu_en_vo(stugo):
+    """American Dragon, OldToonsWorld : la MULTi d'un tracker anglophone n'a pas de piste française."""
+    pack_multi(stugo, indexer_id=14)
+    [verdict], _ = app.run_season_holes(contexte())
+    assert verdict["decision"] == "pack-hole-fill"
+    assert f"pris en VO dans {MULTI}" in verdict["reason"] and "score -20" in verdict["reason"]
+
+
+def test_une_multi_d_un_tracker_francais_reste_francaise(stugo):
+    pack_multi(stugo, indexer_id=33)
+    [verdict], _ = app.run_season_holes(contexte())
+    assert f"pris dans {MULTI}" in verdict["reason"] and "score 55" in verdict["reason"]
+
+
+def test_une_multi_vff_est_francaise_partout(stugo):
+    """Le titre dit le français : l'indexeur n'a rien à ajouter."""
+    titre = "StuGo.S01.MULTi.VFF.1080p.DSNP.WEB-DL-OldT"
+    pack_multi(stugo, indexer_id=14, titre=titre)
+    [verdict], _ = app.run_season_holes(contexte())
+    assert f"pris dans {titre}" in verdict["reason"]
+
+
+def test_indexeurs_illisibles_aucune_multi_n_est_francaise(stugo):
+    pack_multi(stugo, indexer_id=33)
+
+    def en_panne(kwargs):
+        raise ConnectionError("Sonarr injoignable")
+
+    stugo["routes"][("GET", "indexer")] = en_panne
+    [verdict], _ = app.run_season_holes(contexte())
+    assert f"pris en VO dans {MULTI}" in verdict["reason"]
+
+
+@pytest.mark.parametrize("format_id,multi", [(20, True), (21, False), (22, False), (18, False)])
+def test_seul_le_format_qui_note_le_mot_multi_est_retenu(format_id, multi):
+    assert app._format_multi(next(f for f in FORMATS if f["id"] == format_id)) is multi

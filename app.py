@@ -5029,13 +5029,61 @@ def _francais_seul(cf: dict[str, Any]) -> bool:
         and champ(s, "value") == _LANGUE_FRENCH and not champ(s, "exceptLanguage") for s in specs)
 
 
+# Un même titre de release, avec et sans le mot MULTi : un format qui note le premier
+# et pas le second note ce mot.
+_MULTI_TEMOINS = ("Titre.S01.MULTi.1080p.WEB.H264-GRP", "Titre.S01.1080p.WEB.H264-GRP")
+
+
+def _format_multi(cf: dict[str, Any]) -> bool:
+    """
+    Format qui note le mot « MULTi » du titre, sans condition de langue : il dit
+    qu'une release a plusieurs pistes audio, pas que l'une d'elles est française.
+    """
+    specs = cf.get("specifications") or []
+    if any(s.get("implementation") == "LanguageSpecification" for s in specs):
+        return False
+    avec, sans = _MULTI_TEMOINS
+    for s in specs:
+        if s.get("implementation") != "ReleaseTitleSpecification" or s.get("negate"):
+            continue
+        motif = next((c.get("value") for c in s.get("fields") or [] if c.get("name") == "value"), None)
+        try:
+            if motif and re.search(motif, avec, re.IGNORECASE) and not re.search(motif, sans, re.IGNORECASE):
+                return True
+        except re.error:
+            continue  # syntaxe propre au moteur de l'*arr
+    return False
+
+
+def _indexers_multi_french(url: str, cle: str) -> dict[int, bool]:
+    """
+    Les MULTi de chaque indexeur de l'*arr contiennent-ils le français ? C'est son
+    réglage « Multi Languages », posé sur les seuls trackers français. Indexeurs
+    repérés par leur numéro dans Prowlarr, qui termine l'adresse de ceux qu'il
+    synchronise. Vide si l'*arr ne répond pas : aucune MULTi n'est alors française.
+    """
+    try:
+        indexeurs = _arr_request("GET", url, cle, "indexer") or []
+    except Exception as e:
+        log.warning("  Indexeurs illisibles, aucune MULTi n'est comptée comme française : %s", e)
+        return {}
+    multi: dict[int, bool] = {}
+    for i in indexeurs:
+        champs = {c.get("name"): c.get("value") for c in i.get("fields") or []}
+        m = re.search(r"/(\d+)/?$", str(champs.get("baseUrl") or ""))
+        if m:
+            multi[int(m.group(1))] = _LANGUE_FRENCH in (champs.get("multiLanguages") or [])
+    return multi
+
+
 def _quality_profile(url: str, cle: str, profil_id: int | None) -> dict[str, Any]:
     """
     Qualités autorisées par le profil, et leur rang : l'ordre du profil, de la
     moins bonne à la meilleure. Plus le bonus que le profil donne aux packs
     eux-mêmes : score des formats dont une condition porte sur le type de release.
-    Plus le seuil du français, à l'échelle du profil : les trois quarts du score
-    de son format « langue : French », ou IMPORT_ASSIST_PACK_MIN_SCORE sans ce format.
+    Plus celui des formats qui notent le mot « MULTi » (_format_multi). Plus le
+    seuil du français, à l'échelle du profil : les trois quarts du score de son
+    format « langue : French », ou IMPORT_ASSIST_PACK_MIN_SCORE sans ce format.
     """
     profil = (_arr_request("GET", url, cle, f"qualityprofile/{profil_id}") or {}) if profil_id else {}
     autorisees: set[int] = set()
@@ -5053,7 +5101,8 @@ def _quality_profile(url: str, cle: str, profil_id: int | None) -> dict[str, Any
     bonus_pack = {f["id"]: notes[f["id"]] for f in formats if f.get("id") in notes and any(
         c.get("implementation") == "ReleaseTypeSpecification" for c in f.get("specifications") or [])}
     francais = [notes[f["id"]] for f in formats if notes.get(f.get("id"), 0) > 0 and _francais_seul(f)]
-    return {"autorisees": autorisees, "rangs": rangs, "bonus_pack": bonus_pack,
+    bonus_multi = {f["id"]: notes[f["id"]] for f in formats if notes.get(f.get("id"), 0) > 0 and _format_multi(f)}
+    return {"autorisees": autorisees, "rangs": rangs, "bonus_pack": bonus_pack, "bonus_multi": bonus_multi,
             "score_min": profil.get("minFormatScore") or 0,
             "seuil_fr": max(francais) * 3 // 4 if francais else IMPORT_ASSIST_PACK_MIN_SCORE}
 
@@ -5128,6 +5177,13 @@ def _pack_candidate(
     seuls les fichiers de ces épisodes seront téléchargés.
     Sa qualité est autorisée par le profil, et au moins aussi bonne.
 
+    Une MULTi n'est française que si son indexeur met le français dans ses MULTi
+    (réglage « Multi Languages » de Sonarr) : le parseur, qui ne voit que le titre,
+    ne le sait pas. Ailleurs, le bonus « MULTi » ne compte pas.
+    « American.Dragon.Jake.Long…MULTI…-OldT » (OldToonsWorld, anglophone) a huit
+    pistes audio, aucune en français. Au seuil du français grâce à ce bonus, un
+    pack pareil aurait pu remplacer un pack partiel en VF.
+
     Il doit aussi porter le même titre de série que le pack partiel. Une série
     d'anthologie rassemble sous une fiche TVDB des histoires que leurs releases
     nomment chacune « S01 » : « Monster: The Lizzie Borden Story » est la saison 4
@@ -5159,6 +5215,7 @@ def _pack_candidate(
     candidats: list[tuple[int, int, int, dict[str, Any]]] = []
     vus: set[tuple[str, Any]] = set()
     autres_titres: set[str] = set()
+    multi_fr: dict[int, bool] | None = None  # lus au premier pack MULTi
     for r in resultats:
         titre = r.get("title") or ""
         cle_r = (titre.lower(), r.get("size"))
@@ -5186,6 +5243,12 @@ def _pack_candidate(
             continue
         qid = ((info.get("quality") or {}).get("quality") or {}).get("id")
         score, rang = _score_hors_pack(p, profil), profil["rangs"].get(qid, -1)
+        multi = sum((profil.get("bonus_multi") or {}).get(f.get("id"), 0) for f in p.get("customFormats") or [])
+        if multi and not any(lang.get("id") == _LANGUE_FRENCH for lang in info.get("languages") or []):
+            if multi_fr is None:
+                multi_fr = _indexers_multi_french(url, cle)
+            if not multi_fr.get(r.get("indexerId")):
+                score -= multi
         if qid not in profil["autorisees"] or rang < ref["rang"] or score < plancher:
             continue
         candidats.append((score, rang, r.get("seeders") or 0, r))
