@@ -4333,6 +4333,25 @@ def _quality_rank(url: str, cle: str, profil: int | None) -> dict[int, int]:
             if q.get("quality")}
 
 
+def _upgrade_rules(url: str, cle: str, profil: int | None) -> dict[str, Any]:
+    """
+    Ce qui fait un upgrade pour l'*arr, d'après le profil :
+    - le rang de chaque qualité, celles d'un groupe partageant son rang ;
+    - si les upgrades sont permis ;
+    - le seuil, en rang et en score de formats, au-delà duquel un fichier n'est plus remplacé ;
+    - l'écart minimal de score entre deux releases de même rang : au moins 1, comme l'*arr.
+    """
+    p = (_arr_request("GET", url, cle, f"qualityprofile/{profil}") or {}) if profil else {}
+    items = p.get("items") or []
+    rangs = {q["quality"]["id"]: i for i, item in enumerate(items) for q in [item, *(item.get("items") or [])]
+             if q.get("quality")}
+    seuil = p.get("cutoff")
+    rang_seuil = next((i for i, item in enumerate(items)
+                       if seuil is not None and seuil in (item.get("id"), (item.get("quality") or {}).get("id"))), None)
+    return {"rangs": rangs, "upgrades": p.get("upgradeAllowed", True), "rang_seuil": rang_seuil,
+            "score_seuil": p.get("cutoffFormatScore") or 0, "ecart": max(1, p.get("minUpgradeFormatScore") or 0)}
+
+
 def _release_desc(arr: str, p: dict[str, Any]) -> str:
     info = p.get("parsedMovieInfo" if arr == "radarr" else "parsedEpisodeInfo") or {}
     return f"{((info.get('quality') or {}).get('quality') or {}).get('name')}, score {p.get('customFormatScore')}"
@@ -4341,10 +4360,18 @@ def _release_desc(arr: str, p: dict[str, Any]) -> str:
 def _library_better(arr: str, url: str, cle: str, media_id: int, records: list[dict[str, Any]],
                     p: dict[str, Any]) -> str:
     """
-    Le fichier en place, s'il vaut au moins la release `p` (lue par /parse) : une
-    qualité de rang égal ou supérieur dans le profil, et à rang égal un score de
-    formats au moins égal. Pour une série, chaque épisode de la file doit avoir un
-    tel fichier. "" sinon, ou dans le doute.
+    Le fichier en place, si l'*arr ne prendrait pas la release `p` (lue par /parse)
+    pour un upgrade. C'est le cas quand le profil interdit les upgrades, quand le
+    fichier atteint le seuil (rang et score), quand sa qualité est de rang
+    supérieur, ou quand, à rang égal, la release n'apporte pas l'écart minimal de
+    score du profil.
+
+    The Greatest Hits, le 2026-11-29 : la VOSTFR en place notait 51, la MULTi morte
+    70, et Radarr exige 20 points de plus. L'ancienne comparaison (70 > 51) laissait
+    la MULTi attendre un seeder, alors que Radarr l'aurait refusée.
+
+    Pour une série, chaque épisode de la file doit avoir un tel fichier. "" sinon,
+    ou dans le doute.
     """
     info = p.get("parsedMovieInfo" if arr == "radarr" else "parsedEpisodeInfo") or {}
     q_release = ((info.get("quality") or {}).get("quality") or {}).get("id")
@@ -4363,18 +4390,29 @@ def _library_better(arr: str, url: str, cle: str, media_id: int, records: list[d
         if not voulus or len(episodes) != len(voulus):
             return ""
         en_place = [fichiers.get(e.get("episodeFileId")) for e in episodes]
-    rang = _quality_rank(url, cle, media.get("qualityProfileId"))
+    regles = _upgrade_rules(url, cle, media.get("qualityProfileId"))
+    rang = regles["rangs"]
     r_release = rang.get(q_release)
     if not en_place or r_release is None:
         return ""
+    raisons: set[str] = set()
     for f in en_place:
         r = rang.get((((f or {}).get("quality") or {}).get("quality") or {}).get("id"))
         s = (f or {}).get("customFormatScore")
-        if r is None or s is None or r < r_release or (r == r_release and s < score):
+        if r is None or s is None:
             return ""
+        if not regles["upgrades"]:
+            raisons.add("upgrades désactivés dans le profil")
+        elif regles["rang_seuil"] is not None and r >= regles["rang_seuil"] and s >= regles["score_seuil"]:
+            raisons.add("seuil du profil atteint")
+        elif r < r_release or (r == r_release and score >= s + regles["ecart"]):
+            return ""
+        elif r == r_release and score > s:
+            raisons.add(f"un upgrade demande {regles['ecart']} points de plus")
     f = en_place[0]
     return (f"{f['quality']['quality']['name']}, score {f['customFormatScore']}"
-            + (f", pour les {len(en_place)} épisodes" if len(en_place) > 1 else ""))
+            + (f", pour les {len(en_place)} épisodes" if len(en_place) > 1 else "")
+            + (f", {' ; '.join(sorted(raisons))}" if raisons else ""))
 
 
 def _useless(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any]], t: dict[str, Any],
