@@ -535,3 +535,122 @@ def test_deplacement_connu_de_l_index_reste_protege(tmp_path, porte):
     assert suppressions(porte["appels"]) == []
     assert rep.get("status") != "delegated"
     assert os.path.exists(nouveau)
+
+
+# ── Pack supprimé épisode par épisode : la corbeille n'est pas un changement de bibliothèque ──────────────────────────
+
+
+PACK, CROSS_SEED = "9" * 40, "8" * 40
+
+
+def fool_night(tmp_path, porte, monkeypatch, cross_seed=True):
+    """
+    Fool Night, 2026-11-28 : un pack de deux épisodes importé dans « Séries animation », bibliothèque posée sur
+    /data/Media, et son cross-seed dans un autre dossier. Rend les deux noms de la bibliothèque et le dossier du pack.
+    """
+    monkeypatch.setattr(app, "_SYNC_MEDIA_ROOT", str(tmp_path / "Media"))
+    pack = tmp_path / "Multimedia/Séries animation/Fool.Night.S01"
+    dossier = tmp_path / "Media/Séries animation/Fool Night (2026)"
+    noms = []
+    for n in (1, 2):
+        t = fichier(str(pack / f"Fool.Night.S01E0{n}.mkv"), f"ep{n}".encode())
+        m = lien(t, str(dossier / f"Season 01/Fool Night (2026) - S01E0{n}.mkv"))
+        indexer(t, torrent=PACK)
+        indexer(m, torrent=PACK, item=f"fn-ep{n}", serie="fn-serie")
+        if cross_seed:
+            indexer(lien(t, str(tmp_path / f"Multimedia/cross-seeds/TR4KER/Fool.Night.S01/Fool.Night.S01E0{n}.mkv")),
+                    torrent=CROSS_SEED)
+        noms.append(m)
+    porte["qbit"].torrents.append(torrent_qbit(str(pack), PACK, "[seed] Séries animation"))
+    if cross_seed:
+        porte["qbit"].torrents.append(torrent_qbit(str(tmp_path / "Multimedia/cross-seeds/TR4KER/Fool.Night.S01"),
+                                                   CROSS_SEED, "cross-seed-link"))
+    porte["etat"]["bibliotheques"] = {str(tmp_path / "Media/Séries animation")}
+    porte["etat"]["series"] = [{"id": 500, "title": "Fool Night", "path": str(dossier)}]
+    porte["etat"]["episodefiles"] = [{"id": 80 + n, "path": m} for n, m in zip((1, 2), noms)]
+    return noms, pack
+
+
+def corbeille_atm(tmp_path, porte, racine, h):
+    """
+    Ce que fait le webhook de Sonarr après le premier épisode : ses torrents passent en corbeille. ATM déplace les
+    données de celui dont la racine est donnée ; le cross-seed, sans ATM, reste en place.
+    """
+    corbeille_dir = tmp_path / "Multimedia/Downloads" / app.TARGET_CAT
+    os.makedirs(corbeille_dir, exist_ok=True)
+    nouvelle = str(corbeille_dir / os.path.basename(racine))
+    os.rename(racine, nouvelle)
+    for t in porte["qbit"].torrents:
+        t["category"] = app.TARGET_CAT
+        if t["hash"] == h:
+            t["save_path"], t["content_path"] = str(corbeille_dir), nouvelle
+    return nouvelle
+
+
+@pytest.mark.parametrize("cross_seed", [True, False])
+def test_pack_supprime_episode_par_episode_tous_delegues(tmp_path, porte, monkeypatch, caplog, cross_seed):
+    """
+    Jellyfin 12.4 envoie un ItemDeleted par épisode, l'un après l'autre. Le premier met le pack en corbeille, et ATM
+    déplace ses données : l'épisode suivant a un nom de plus, dans la corbeille. L'ancienne porte y voyait un
+    changement de bibliothèque et l'ignorait : Sonarr gardait onze fiches de Fool Night sur douze, toujours suivies.
+    """
+    noms, pack = fool_night(tmp_path, porte, monkeypatch, cross_seed)
+    for m in noms:
+        os.remove(m)  # Jellyfin efface le dossier de la série
+    assert evenement("Episode", "fn-ep1", "Uncaria rhynchophylla")["status"] == "delegated"
+    corbeille_atm(tmp_path, porte, str(pack), PACK)
+    with caplog.at_level(logging.INFO):
+        rep = evenement("Episode", "fn-ep2", "Liriope")
+    assert rep["status"] == "delegated"
+    assert suppressions(porte["appels"]) == ["episodefile/81", "episodefile/82"]
+    assert "1 fichier(s) dont l'autre nom est dans la corbeille" in caplog.text
+
+
+def test_serie_apres_ses_episodes_retiree_de_sonarr(tmp_path, porte, monkeypatch):
+    """L'event de la série arrive après celui d'un épisode, pack déjà en corbeille : la série est retirée de Sonarr."""
+    noms, pack = fool_night(tmp_path, porte, monkeypatch)
+    for m in noms:
+        os.remove(m)
+    evenement("Episode", "fn-ep1", "Uncaria rhynchophylla")
+    corbeille_atm(tmp_path, porte, str(pack), PACK)
+    rep = evenement("Series", "fn-serie", "Fool Night")
+    assert rep["status"] == "delegated"
+    assert suppressions(porte["appels"]) == ["episodefile/81", "series/500"]
+
+
+def test_torrent_lu_par_jellyfin_deplace_par_la_corbeille_reste_ignore(tmp_path, porte, monkeypatch):
+    """
+    Une bibliothèque posée sur un dossier de téléchargement (« Films ») : quand la corbeille y prend un torrent, ATM
+    déplace son fichier et Jellyfin émet un ItemDeleted. Ce nom-là n'est pas supprimé, la corbeille l'a seulement
+    déplacé : la porte l'ignore, comme avant.
+    """
+    monkeypatch.setattr(app, "_SYNC_MEDIA_ROOT", str(tmp_path / "Media"))
+    films = tmp_path / "Multimedia/Films"
+    racine = str(films / "Vieux.Film.2001")
+    video = fichier(os.path.join(racine, "Vieux.Film.2001.mkv"))
+    h = "c" * 40
+    indexer(video, torrent=h, item="vieux-film")
+    porte["qbit"].torrents.append(torrent_qbit(racine, h))
+    porte["etat"]["bibliotheques"] = {str(films)}
+    corbeille_atm(tmp_path, porte, racine, h)
+    rep = evenement("Movie", "vieux-film", "Vieux Film")
+    assert rep["status"] == "ignored" and rep["reason"] == "file moved"
+    assert porte["gestes"] == [] and suppressions(porte["appels"]) == []
+
+
+def test_qbittorrent_injoignable_le_doute_profite_au_fichier(tmp_path, porte, monkeypatch):
+    """Un nom inconnu de l'index, et qBittorrent ne répond pas : impossible de savoir où il est, rien n'est fait."""
+    noms, pack = fool_night(tmp_path, porte, monkeypatch)
+    for m in noms:
+        os.remove(m)
+    corbeille_atm(tmp_path, porte, str(pack), PACK)
+
+    @contextmanager
+    def en_panne():
+        raise ConnectionError("qBittorrent injoignable")
+        yield
+
+    monkeypatch.setattr(app, "qbit_session", en_panne)
+    rep = evenement("Episode", "fn-ep2", "Liriope")
+    assert rep["status"] == "ignored" and rep["reason"] == "file moved"
+    assert suppressions(porte["appels"]) == []
