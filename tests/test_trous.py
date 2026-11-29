@@ -151,7 +151,8 @@ def test_la_simulation_de_la_regle_4_vaut_aussi(stugo, monkeypatch):
 
 
 @pytest.mark.parametrize("quoi", ["série", "demande"])
-def test_pas_avant_24_h(stugo, quoi):
+def test_pas_avant_2_h(stugo, quoi):
+    """Le temps que la recherche de Sonarr à l'ajout soit faite et ses releases dans la file."""
     if quoi == "série":
         stugo["ajoutee"] = il_y_a(3600)
     else:
@@ -160,10 +161,23 @@ def test_pas_avant_24_h(stugo, quoi):
     assert stugo["recherches"] == []
 
 
-def test_un_episode_tout_juste_diffuse_n_est_pas_un_trou(stugo):
+def test_une_serie_ancienne_est_comblee_2_h_apres_sa_demande(stugo):
+    """
+    American Dragon, demandée le 28 novembre 2026 à 23:18 : Sonarr avait tout pris à 23:18:57, et ce qui manquait
+    alors manquait pour de bon. Avec 24 h d'attente, la saison n'était comblée que la nuit suivante.
+    """
+    stugo["ajoutee"] = stugo["demandes"][0]["createdAt"] = il_y_a(3 * 3600)
+    verdicts, _ = app.run_season_holes(contexte())
+    assert [v["decision"] for v in verdicts] == ["pack-hole-fill"]
+
+
+@pytest.mark.parametrize("diffuse_il_y_a", [3600, 3 * 3600, 23 * 3600])
+def test_un_episode_tout_juste_diffuse_n_est_pas_un_trou(stugo, diffuse_il_y_a):
+    """Sa release à l'unité arrive par le RSS dans les heures qui suivent : 24 h, même 2 h après la demande."""
+    stugo["ajoutee"] = stugo["demandes"][0]["createdAt"] = il_y_a(3 * 3600)
     for e in stugo["episodes"]:
         e["hasFile"] = True
-    stugo["episodes"][39].update(hasFile=False, airDateUtc=il_y_a(3600))
+    stugo["episodes"][39].update(hasFile=False, airDateUtc=il_y_a(diffuse_il_y_a))
     assert app.run_season_holes(contexte()) == ([], 0)
 
 

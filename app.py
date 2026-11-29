@@ -4592,10 +4592,14 @@ _PACK_TORRENT_MAX_BYTES = 20 * 1024 * 1024
 _PACK_RECOVER_AFTER = 1800
 # Recherches Prowlarr simultanées par process : l'arrêt du torrent, lui, n'attend pas.
 _pack_slots = threading.BoundedSemaphore(2)
-# Saisons trouées : un épisode n'est un trou que diffusé depuis ce délai, dans une
-# série ajoutée et demandée depuis ce délai, le temps que Sonarr cherche et que le
-# RSS passe.
-_TROUS_ATTENTE = 24 * 3600
+# Saisons trouées : une série ajoutée, une saison demandée depuis ce délai ont eu la
+# recherche de Sonarr, qui prend une minute (American Dragon : demandée à 23:18:00,
+# releases prises à 23:18:33 et 23:18:57). Pour une série déjà diffusée, ce qui manque
+# ensuite manque pour de bon : le RSS n'apporte que des nouveautés.
+_TROUS_ATTENTE_DEMANDE = 2 * 3600
+# Un épisode n'est un trou que diffusé depuis ce délai : sa release à l'unité arrive
+# par le RSS dans les heures qui suivent la diffusion.
+_TROUS_ATTENTE_DIFFUSION = 24 * 3600
 # Une saison déjà examinée ne l'est de nouveau qu'après ce délai.
 _TROUS_REPRISE = 3 * 86400
 # Saisons cherchées au plus par passage : chaque recherche interroge tous les indexeurs.
@@ -5714,7 +5718,7 @@ def run_season_holes(ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
         par_saison = demandee_le.setdefault(d["media"]["tvdbId"], {})
         for s in [x.get("seasonNumber") for x in d.get("seasons") or []] + [None]:
             par_saison[s] = max(par_saison.get(s, 0.0), quand)
-    diffuse_avant = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(maintenant - _TROUS_ATTENTE))
+    diffuse_avant = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(maintenant - _TROUS_ATTENTE_DIFFUSION))
     verdicts: list[dict[str, Any]] = []
     nouveaux = cherchees = attente = 0
     clients: list[dict[str, Any]] | None = None
@@ -5723,7 +5727,7 @@ def run_season_holes(ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
             serie = next(iter(_arr_request("GET", url, cle, "series", params={"tvdbId": tvdb}) or []), None)
             if not serie or not serie.get("monitored"):
                 continue
-            if maintenant - _iso_epoch(serie.get("added")) < _TROUS_ATTENTE:
+            if maintenant - _iso_epoch(serie.get("added")) < _TROUS_ATTENTE_DEMANDE:
                 continue
             serie_id = serie["id"]
             episodes = _arr_request("GET", url, cle, "episode", params={"seriesId": serie_id}) or []
@@ -5739,7 +5743,7 @@ def run_season_holes(ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
             saisons = sorted({s["seasonNumber"] for s in serie.get("seasons") or []
                               if s.get("monitored") and (s.get("seasonNumber") or 0) > 0} - ecartees)
             for saison in saisons:
-                if maintenant - depuis.get(saison, depuis[None]) < _TROUS_ATTENTE:
+                if maintenant - depuis.get(saison, depuis[None]) < _TROUS_ATTENTE_DEMANDE:
                     continue
                 de_la_saison = [e for e in episodes if e.get("seasonNumber") == saison]
                 voulus = _episodes_wanted(de_la_saison)
@@ -5794,7 +5798,7 @@ def _fill_season_holes(url: str, cle: str, serie: dict[str, Any], saison: int, e
         _assist_log(4, signe, "sonarr", titre, details, dry)
         return verdict
 
-    resume = (f"{len(trous)} épisode(s) diffusé(s) depuis plus de {_TROUS_ATTENTE // 3600} h, "
+    resume = (f"{len(trous)} épisode(s) diffusé(s) depuis plus de {_TROUS_ATTENTE_DIFFUSION // 3600} h, "
               "sans fichier ni téléchargement")
     if _pack_attempts(serie_id, saison) >= _PACK_MAX_ATTEMPTS:
         return fin("pack-hole-skip", f"{resume}, limite de remplacements atteinte pour cette saison : à voir à la main", "⚠")

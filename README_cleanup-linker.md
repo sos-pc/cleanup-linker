@@ -895,7 +895,7 @@ Les remplacements sont dans la table `pack_replace`.
 - diffusé depuis plus de 24 h ;
 - surveillé, sans fichier ;
 - sans téléchargement dans la file de Sonarr. Un téléchargement mort pour lequel la règle 6 n'a trouvé aucune autre version ne compte pas : le pack part en parallèle, le mort reste, et le premier fini gagne. C'est le cas de Pokémon S04, un magnet resté sans liste de fichiers ;
-- d'une série ajoutée depuis plus de 24 h, et d'une saison demandée depuis plus de 24 h, le temps que Sonarr cherche et que le RSS passe. Chaque saison compte depuis sa propre demande : la saison 1 de Pokémon, demandée un matin, ne retarde pas la saison 4, demandée la veille.
+- d'une série ajoutée depuis plus de 2 h, et d'une saison demandée depuis plus de 2 h. La recherche de Sonarr à l'ajout prend une minute : American Dragon, demandée à 23:18:00, avait ses releases à 23:18:57. Pour une série déjà diffusée, ce qui manque ensuite manque pour de bon, car le RSS n'apporte que des nouveautés. Seule la diffusion récente garde 24 h, le temps que la release à l'unité arrive. Chaque saison compte depuis sa propre demande : la saison 1 de Pokémon, demandée un matin, ne retarde pas la saison 4, demandée la veille.
 
 S'il y en a, l'assistant cherche un pack de la saison dans Prowlarr, comme pour un pack partiel, mais :
 - sans qualité de référence, et avec pour score de référence le seuil du français du profil : tout pack que Sonarr accepterait vaut mieux que rien, mais les packs français passent d'abord, et les autres sont notés « en VO » ;
