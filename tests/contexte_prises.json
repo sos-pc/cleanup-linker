@@ -1,0 +1,1279 @@
+{
+ "radarr": {
+  "formats": [
+   {
+    "id": 1,
+    "name": "Not French",
+    "specifications": [
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": true
+       }
+      ]
+     },
+     {
+      "implementation": "LanguageSpecification",
+      "negate": true,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 17,
+    "name": "Language: Original + French",
+    "specifications": [
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": -2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     },
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 21,
+    "name": "Opti · VO + VF",
+    "specifications": [
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": -2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     },
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": "\\b(MULTi)(\\b|\\d)"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 32,
+    "name": "Opti · Audio français",
+    "specifications": [
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": false,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 33,
+    "name": "Opti · VOSTFR seul",
+    "specifications": [
+     {
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": [
+       {
+        "name": "value",
+        "value": "\\b(VOST.*?FR(E|A)?)\\b"
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": [
+       {
+        "name": "value",
+        "value": "\\b(SUBFR(A|ENCH)?)\\b"
+       }
+      ]
+     },
+     {
+      "implementation": "LanguageSpecification",
+      "negate": true,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 40,
+    "name": "Opti · Film ≤ 4 Go efficace",
+    "specifications": [
+     {
+      "implementation": "SizeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "min",
+        "value": 0
+       },
+       {
+        "name": "max",
+        "value": 4
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": "[xh][ ._-]?265|\\bHEVC(\\b|\\d)|\\bAV1\\b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 41,
+    "name": "Opti · Film 4-8 Go",
+    "specifications": [
+     {
+      "implementation": "SizeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "min",
+        "value": 4
+       },
+       {
+        "name": "max",
+        "value": 8
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 42,
+    "name": "Opti · Film 15-30 Go",
+    "specifications": [
+     {
+      "implementation": "SizeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "min",
+        "value": 15
+       },
+       {
+        "name": "max",
+        "value": 30
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 43,
+    "name": "Opti · Film > 30 Go",
+    "specifications": [
+     {
+      "implementation": "SizeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "min",
+        "value": 30
+       },
+       {
+        "name": "max",
+        "value": 1000
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "profils": {
+   "7": {
+    "items": [],
+    "minFormatScore": 0,
+    "formatItems": [
+     {
+      "format": 1,
+      "score": -20
+     },
+     {
+      "format": 17,
+      "score": 101
+     }
+    ]
+   },
+   "8": {
+    "items": [],
+    "minFormatScore": 0,
+    "formatItems": [
+     {
+      "format": 21,
+      "score": 100
+     },
+     {
+      "format": 32,
+      "score": 20000
+     },
+     {
+      "format": 33,
+      "score": 10000
+     },
+     {
+      "format": 40,
+      "score": 200
+     },
+     {
+      "format": 41,
+      "score": 100
+     },
+     {
+      "format": 42,
+      "score": -200
+     },
+     {
+      "format": 43,
+      "score": -400
+     }
+    ]
+   }
+  },
+  "indexeurs": [
+   {
+    "id": 33,
+    "name": "C411 (Prowlarr)",
+    "fields": [
+     {
+      "name": "baseUrl",
+      "value": "http://prowlarr:9696/33/"
+     },
+     {
+      "name": "multiLanguages",
+      "value": [
+       -2,
+       2
+      ]
+     }
+    ]
+   },
+   {
+    "id": 28,
+    "name": "Generation-Free (API) (Prowlarr)",
+    "fields": [
+     {
+      "name": "baseUrl",
+      "value": "http://prowlarr:9696/28/"
+     },
+     {
+      "name": "multiLanguages",
+      "value": [
+       -2,
+       2
+      ]
+     }
+    ]
+   },
+   {
+    "id": 21,
+    "name": "The Old School (API) (Prowlarr)",
+    "fields": [
+     {
+      "name": "baseUrl",
+      "value": "http://prowlarr:9696/21/"
+     },
+     {
+      "name": "multiLanguages",
+      "value": [
+       -2,
+       2
+      ]
+     }
+    ]
+   },
+   {
+    "id": 35,
+    "name": "TR4KER (Prowlarr)",
+    "fields": [
+     {
+      "name": "baseUrl",
+      "value": "http://prowlarr:9696/35/"
+     },
+     {
+      "name": "multiLanguages",
+      "value": [
+       -2,
+       2
+      ]
+     }
+    ]
+   }
+  ],
+  "cas": [
+   {
+    "titre": "Dogman.2023.MULTI.VFF.2160p.WEBRip.DV.HDR10.EAC3.5.1.x265-Neostark",
+    "date": "2026-11-30",
+    "indexer": "C411 (Prowlarr)",
+    "size": 4132180305,
+    "profil": 7,
+    "attendu": 291,
+    "parse": {
+     "languages": [
+      {
+       "id": 2
+      }
+     ],
+     "customFormats": [
+      {
+       "id": 5
+      },
+      {
+       "id": 4
+      },
+      {
+       "id": 6
+      },
+      {
+       "id": 17
+      },
+      {
+       "id": 16
+      },
+      {
+       "id": 32
+      },
+      {
+       "id": 37
+      },
+      {
+       "id": 44
+      },
+      {
+       "id": 22
+      },
+      {
+       "id": 21
+      },
+      {
+       "id": 20
+      }
+     ],
+     "customFormatScore": 291,
+     "parsedMovieInfo": {
+      "languages": [
+       {
+        "id": 2
+       }
+      ],
+      "releaseTitle": "Dogman.2023.MULTI.VFF.2160p.WEBRip.DV.HDR10.EAC3.5.1.x265-Neostark",
+      "simpleReleaseTitle": "A Movie.2023.MULTI.VFF.2160p.WEBRip.DV.HDR10.EAC3.5.1.x265-Neostark"
+     },
+     "movie": {
+      "id": 723,
+      "originalLanguage": {
+       "id": 2,
+       "name": "French"
+      }
+     }
+    }
+   },
+   {
+    "titre": "The.Greatest.Hits.2024.MULTI.2160p.WEB-DL.DV.HDR.H265-AOC",
+    "date": "2026-11-29",
+    "indexer": "1337x (Prowlarr)",
+    "size": 10652592635,
+    "profil": 7,
+    "attendu": 70,
+    "parse": {
+     "languages": [
+      {
+       "id": 1
+      }
+     ],
+     "customFormats": [
+      {
+       "id": 4
+      },
+      {
+       "id": 6
+      },
+      {
+       "id": 26
+      },
+      {
+       "id": 16
+      },
+      {
+       "id": 1
+      },
+      {
+       "id": 37
+      }
+     ],
+     "customFormatScore": 70,
+     "parsedMovieInfo": {
+      "languages": [
+       {
+        "id": 0
+       }
+      ],
+      "releaseTitle": "The.Greatest.Hits.2024.MULTI.2160p.WEB-DL.DV.HDR.H265-AOC",
+      "simpleReleaseTitle": "A.Movie.2024.MULTI.2160p.WEB-DL.DV.HDR.H265-AOC"
+     },
+     "movie": {
+      "id": 722,
+      "originalLanguage": {
+       "id": 1,
+       "name": "English"
+      }
+     }
+    }
+   },
+   {
+    "titre": "Cars.3.2017.Custom.MULTI.VFF.2160p.UHD.BluRay.REMUX.DV.HDR10.TrueHD.Atmos.7.1.HEVC-ONLY",
+    "date": "2026-11-28",
+    "indexer": "C411 (Prowlarr)",
+    "size": 39249283945,
+    "profil": 7,
+    "attendu": 328,
+    "parse": {
+     "languages": [
+      {
+       "id": 2
+      }
+     ],
+     "customFormats": [
+      {
+       "id": 2
+      },
+      {
+       "id": 4
+      },
+      {
+       "id": 6
+      },
+      {
+       "id": 16
+      },
+      {
+       "id": 32
+      },
+      {
+       "id": 37
+      },
+      {
+       "id": 39
+      },
+      {
+       "id": 22
+      },
+      {
+       "id": 12
+      },
+      {
+       "id": 8
+      },
+      {
+       "id": 20
+      }
+     ],
+     "customFormatScore": 227,
+     "parsedMovieInfo": {
+      "languages": [
+       {
+        "id": 2
+       }
+      ],
+      "releaseTitle": "Cars.3.2017.Custom.MULTI.VFF.2160p.UHD.BluRay.REMUX.DV.HDR10.TrueHD.Atmos.7.1.HEVC-ONLY",
+      "simpleReleaseTitle": "A.Movie.2017.Custom.MULTI.VFF.2160p.UHD.BluRay.REMUX.DV.HDR10.TrueHD.Atmos.7.1.HEVC-ONLY"
+     },
+     "movie": {
+      "id": 721,
+      "originalLanguage": {
+       "id": 1,
+       "name": "English"
+      }
+     }
+    }
+   },
+   {
+    "titre": "Dans.Un.Recoin.De.Ce.Monde.2016.MULTI.VFF.1080p.WEB.EAC3.2.0.H264-FW",
+    "date": "2026-11-26",
+    "indexer": "C411 (Prowlarr)",
+    "size": 6645393930,
+    "profil": 7,
+    "attendu": 251,
+    "parse": {
+     "languages": [
+      {
+       "id": 2
+      }
+     ],
+     "customFormats": [
+      {
+       "id": 5
+      },
+      {
+       "id": 16
+      },
+      {
+       "id": 34
+      },
+      {
+       "id": 32
+      },
+      {
+       "id": 22
+      },
+      {
+       "id": 20
+      }
+     ],
+     "customFormatScore": 150,
+     "parsedMovieInfo": {
+      "languages": [
+       {
+        "id": 2
+       }
+      ],
+      "releaseTitle": "Dans.Un.Recoin.De.Ce.Monde.2016.MULTI.VFF.1080p.WEB.EAC3.2.0.H264-FW",
+      "simpleReleaseTitle": "A.Movie.2016.MULTI.VFF.1080p.WEB.EAC3.2.0.H264-FW"
+     },
+     "movie": {
+      "id": 719,
+      "originalLanguage": {
+       "id": 8,
+       "name": "Japanese"
+      }
+     }
+    }
+   }
+  ]
+ },
+ "sonarr": {
+  "formats": [
+   {
+    "id": 1,
+    "name": "Not French",
+    "specifications": [
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": true
+       }
+      ]
+     },
+     {
+      "implementation": "LanguageSpecification",
+      "negate": true,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 16,
+    "name": "Language: Original + French",
+    "specifications": [
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": -2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     },
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 21,
+    "name": "Opti · VO + VF",
+    "specifications": [
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": -2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     },
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": "\\b(MULTi)(\\b|\\d)"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 31,
+    "name": "Opti · Audio français",
+    "specifications": [
+     {
+      "implementation": "LanguageSpecification",
+      "negate": false,
+      "required": false,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 32,
+    "name": "Opti · VOSTFR seul",
+    "specifications": [
+     {
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": [
+       {
+        "name": "value",
+        "value": "\\b(VOST.*?FR(E|A)?)\\b"
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": false,
+      "fields": [
+       {
+        "name": "value",
+        "value": "\\b(SUBFR(A|ENCH)?)\\b"
+       }
+      ]
+     },
+     {
+      "implementation": "LanguageSpecification",
+      "negate": true,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 2
+       },
+       {
+        "name": "exceptLanguage",
+        "value": false
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 39,
+    "name": "Opti · Épisode ≤ 1 Go efficace",
+    "specifications": [
+     {
+      "implementation": "SizeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "min",
+        "value": 0
+       },
+       {
+        "name": "max",
+        "value": 1
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTypeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 1
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTitleSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": "[xh][ ._-]?265|\\bHEVC(\\b|\\d)|\\bAV1\\b"
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 40,
+    "name": "Opti · Épisode 1-2 Go",
+    "specifications": [
+     {
+      "implementation": "SizeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "min",
+        "value": 1
+       },
+       {
+        "name": "max",
+        "value": 2
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTypeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 41,
+    "name": "Opti · Épisode 4-8 Go",
+    "specifications": [
+     {
+      "implementation": "SizeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "min",
+        "value": 4
+       },
+       {
+        "name": "max",
+        "value": 8
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTypeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "id": 42,
+    "name": "Opti · Épisode > 8 Go",
+    "specifications": [
+     {
+      "implementation": "SizeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "min",
+        "value": 8
+       },
+       {
+        "name": "max",
+        "value": 1000
+       }
+      ]
+     },
+     {
+      "implementation": "ReleaseTypeSpecification",
+      "negate": false,
+      "required": true,
+      "fields": [
+       {
+        "name": "value",
+        "value": 1
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "profils": {
+   "7": {
+    "items": [],
+    "minFormatScore": 0,
+    "formatItems": [
+     {
+      "format": 1,
+      "score": -20
+     },
+     {
+      "format": 16,
+      "score": 150
+     }
+    ]
+   },
+   "10": {
+    "items": [],
+    "minFormatScore": 0,
+    "formatItems": [
+     {
+      "format": 21,
+      "score": 100
+     },
+     {
+      "format": 31,
+      "score": 20000
+     },
+     {
+      "format": 32,
+      "score": 10000
+     },
+     {
+      "format": 39,
+      "score": 200
+     },
+     {
+      "format": 40,
+      "score": 100
+     },
+     {
+      "format": 41,
+      "score": -200
+     },
+     {
+      "format": 42,
+      "score": -400
+     }
+    ]
+   }
+  },
+  "indexeurs": [
+   {
+    "id": 34,
+    "name": "C411 (Prowlarr)",
+    "fields": [
+     {
+      "name": "baseUrl",
+      "value": "http://prowlarr:9696/33/"
+     },
+     {
+      "name": "multiLanguages",
+      "value": [
+       -2,
+       2
+      ]
+     }
+    ]
+   },
+   {
+    "id": 29,
+    "name": "Generation-Free (API) (Prowlarr)",
+    "fields": [
+     {
+      "name": "baseUrl",
+      "value": "http://prowlarr:9696/28/"
+     },
+     {
+      "name": "multiLanguages",
+      "value": [
+       -2,
+       2
+      ]
+     }
+    ]
+   },
+   {
+    "id": 22,
+    "name": "The Old School (API) (Prowlarr)",
+    "fields": [
+     {
+      "name": "baseUrl",
+      "value": "http://prowlarr:9696/21/"
+     },
+     {
+      "name": "multiLanguages",
+      "value": [
+       -2,
+       2
+      ]
+     }
+    ]
+   },
+   {
+    "id": 36,
+    "name": "TR4KER (Prowlarr)",
+    "fields": [
+     {
+      "name": "baseUrl",
+      "value": "http://prowlarr:9696/35/"
+     },
+     {
+      "name": "multiLanguages",
+      "value": [
+       -2,
+       2
+      ]
+     }
+    ]
+   }
+  ],
+  "cas": [
+   {
+    "titre": "GET.JIRO.S01E10.FiNAL.MULTi.VFF.1080p.WEB.EAC3.5.1.H264-BYOR",
+    "date": "2026-11-29",
+    "indexer": "C411 (Prowlarr)",
+    "size": 1173282570,
+    "profil": 7,
+    "attendu": 345,
+    "parse": {
+     "languages": [
+      {
+       "id": 2
+      }
+     ],
+     "customFormats": [
+      {
+       "id": 5
+      },
+      {
+       "id": 19
+      },
+      {
+       "id": 33
+      },
+      {
+       "id": 31
+      },
+      {
+       "id": 22
+      },
+      {
+       "id": 20
+      }
+     ],
+     "customFormatScore": 195,
+     "parsedEpisodeInfo": {
+      "languages": [
+       {
+        "id": 2
+       }
+      ],
+      "releaseType": "singleEpisode",
+      "releaseTitle": "GET.JIRO.S01E10.FiNAL.MULTi.VFF.1080p.WEB.EAC3.5.1.H264-BYOR"
+     },
+     "series": {
+      "id": 442,
+      "originalLanguage": {
+       "id": 1,
+       "name": "English"
+      }
+     }
+    }
+   },
+   {
+    "titre": "American Dragon: Jake Long 2005 S02 1080p DSNP WEB-DL MULTI AAC 2.0 H.264-OldT",
+    "date": "2026-11-28",
+    "indexer": "OldToonsWorld (API) (Prowlarr)",
+    "size": 36222706678,
+    "profil": 7,
+    "attendu": 55,
+    "parse": {
+     "languages": [
+      {
+       "id": 1
+      }
+     ],
+     "customFormats": [
+      {
+       "id": 19
+      },
+      {
+       "id": 1
+      },
+      {
+       "id": 33
+      },
+      {
+       "id": 43
+      }
+     ],
+     "customFormatScore": 55,
+     "parsedEpisodeInfo": {
+      "languages": [
+       {
+        "id": 0
+       }
+      ],
+      "releaseType": "seasonPack",
+      "releaseTitle": "American Dragon: Jake Long 2005 S02 1080p DSNP WEB-DL MULTI AAC 2.0 H.264-OldT"
+     },
+     "series": {
+      "id": 504,
+      "originalLanguage": {
+       "id": 1,
+       "name": "English"
+      }
+     }
+    }
+   },
+   {
+    "titre": "Pokemon.S01.18.FILM01.22.OAV.VFF.1080p.WEB.AAC.2.0.x264-YLAMARCH",
+    "date": "2026-11-23",
+    "indexer": "C411 (Prowlarr)",
+    "size": 583858453566,
+    "profil": 10,
+    "attendu": 22650,
+    "parse": {
+     "languages": [
+      {
+       "id": 2
+      }
+     ],
+     "customFormats": [
+      {
+       "id": 33
+      },
+      {
+       "id": 31
+      },
+      {
+       "id": 22
+      },
+      {
+       "id": 20
+      }
+     ],
+     "customFormatScore": 23050,
+     "parsedEpisodeInfo": {
+      "languages": [
+       {
+        "id": 2
+       }
+      ],
+      "releaseType": "singleEpisode",
+      "releaseTitle": "Pokemon.S01.18.FILM01.22.OAV.VFF.1080p.WEB.AAC.2.0.x264-YLAMARCH"
+     },
+     "series": {
+      "id": 494,
+      "originalLanguage": {
+       "id": 8,
+       "name": "Japanese"
+      }
+     }
+    }
+   },
+   {
+    "titre": "Pokemon.S25E18.FRENCH.1080p.WEB.H264-D4KiD",
+    "date": "2026-11-22",
+    "indexer": "The Old School (API) (Prowlarr)",
+    "size": 1180306325,
+    "profil": 10,
+    "attendu": 23100,
+    "parse": {
+     "languages": [
+      {
+       "id": 2
+      }
+     ],
+     "customFormats": [
+      {
+       "id": 33
+      },
+      {
+       "id": 31
+      },
+      {
+       "id": 20
+      }
+     ],
+     "customFormatScore": 23000,
+     "parsedEpisodeInfo": {
+      "languages": [
+       {
+        "id": 2
+       }
+      ],
+      "releaseType": "singleEpisode",
+      "releaseTitle": "Pokemon.S25E18.FRENCH.1080p.WEB.H264-D4KiD"
+     },
+     "series": {
+      "id": 494,
+      "originalLanguage": {
+       "id": 8,
+       "name": "Japanese"
+      }
+     }
+    }
+   }
+  ]
+ }
+}
