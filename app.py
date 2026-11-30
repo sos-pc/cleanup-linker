@@ -4256,6 +4256,13 @@ def _misnamed(
     if actuel and actuel.get("id") != media_id:
         return ecarte(f"le nom du torrent désigne un autre média ({actuel.get('title')})", 2, dry)
 
+    # Le score que l'*arr donnera à la release : les langues des MULTi de son indexeur, et sa taille.
+    indexeur = (records[0].get("indexer") or "").lower()
+    multi: list[int] = []
+    if indexeur and _MULTI_ARR.search(cible_nom):
+        multi = _indexers_multi(url, cle)["nom"].get(indexeur) or []
+    p = _in_context(arr, p, cible_nom, _quality_profile(url, cle, cible.get("qualityProfileId")), multi,
+                    records[0].get("size") or 0)
     # Règle 7 : un autre import a pu passer devant entre-temps — l'*arr refuserait alors celui-ci.
     mieux = _library_better(arr, url, cle, media_id, records, p)
     if mieux:
@@ -4661,22 +4668,25 @@ def schedule_pack_check(data: dict[str, Any]) -> bool:
         return False
     if (data.get("downloadClientType") or "").lower() != "qbittorrent":
         return False
-    threading.Thread(target=_run_pack_check, args=(serie["id"], saisons.pop(), dl, titre), daemon=True).start()
+    # Le jugement de Sonarr à la prise : formats et score, avec l'indexeur et la taille.
+    jugement = data.get("customFormatInfo") if isinstance(data.get("customFormatInfo"), dict) else None
+    threading.Thread(target=_run_pack_check, args=(serie["id"], saisons.pop(), dl, titre, jugement), daemon=True).start()
     return True
 
 
-def _run_pack_check(serie_id: int, saison: int, dl: str, titre: str) -> None:
+def _run_pack_check(serie_id: int, saison: int, dl: str, titre: str, jugement: dict[str, Any] | None = None) -> None:
     try:
-        check_pack_grab(serie_id, saison, dl, titre)
+        check_pack_grab(serie_id, saison, dl, titre, jugement=jugement)
     except Exception as e:
         log.error("  ⚠ [%s] [sonarr] %s : vérification en erreur (%s)", _regle(4), titre, e)
         _assist_record(dl, "sonarr", titre, "pack-error", str(e), IMPORT_ASSIST_PACK_DRY_RUN, 4)
 
 
 def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
-                    dry_run: bool | None = None) -> dict[str, Any]:
+                    dry_run: bool | None = None, jugement: dict[str, Any] | None = None) -> dict[str, Any]:
     """
     Règle 4, au grab : le pack apporte-t-il tous les épisodes attendus de la saison ?
+    `jugement` : formats et score que Sonarr lui a donnés à la prise (payload).
 
     La liste des fichiers vient de qBittorrent, qui a le .torrent dès le grab ;
     chaque vidéo passe par le parseur de Sonarr, celui qui servira à l'import.
@@ -4701,7 +4711,7 @@ def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
         return fin("pack-skipped", "saison 0 (épisodes spéciaux) : non traitée")
     serie = _arr_request("GET", url, cle, f"series/{serie_id}") or {}
     profil = _quality_profile(url, cle, serie.get("qualityProfileId"))
-    ref = _release_ref(url, cle, titre, profil)
+    ref = _release_ref(url, cle, titre, profil, jugement)
     if not ref["season_pack"]:
         return fin("pack-skipped", "pas un pack de saison")
     t, fichiers = _qbit_torrent_files(dl, _PACK_METADATA_WAIT)
@@ -4814,7 +4824,8 @@ def _pack_after_import(
     saison = saisons.pop()
     serie = _arr_request("GET", url, cle, f"series/{serie_id}") or {}
     profil = _quality_profile(url, cle, serie.get("qualityProfileId"))
-    ref = _release_ref(url, cle, titre, profil)
+    # Sa ligne de file porte le jugement de Sonarr, avec l'indexeur et la taille.
+    ref = _release_ref(url, cle, titre, profil, records[0] if records else None)
     if not ref["season_pack"] or ref["season"] != saison:
         return None, ""
     if _pack_attempts(serie_id, saison) >= _PACK_MAX_ATTEMPTS:
@@ -5097,25 +5108,176 @@ def _format_multi(cf: dict[str, Any]) -> bool:
     return False
 
 
-def _indexers_multi_french(url: str, cle: str) -> dict[int, bool]:
+# ── Score d'une release dans son contexte ───────────────────────────────────
+#
+# /parse lit un titre seul. À la recherche, l'*arr connaît aussi l'indexeur et la
+# taille de la release, et son score en dépend :
+# - un titre qui dit MULTi reçoit les langues du réglage « Multi Languages » de son
+#   indexeur, posé sur les trackers français : Original et French ;
+# - les formats de taille (profil Opti) ne s'appliquent qu'avec la taille.
+# « Cars.3.2017.Custom.MULTI.VFF.2160p… » (C411) : 227 au /parse, 328 à la prise,
+# « Language: Original + French » en plus. Sous Opti, un pack MULTi 1080p de C411
+# sans VFF dans le titre passerait pour une VO : 3 000 points au lieu de 23 100.
+# Les formats qui dépendent des langues ou de la taille sont donc rejugés comme
+# l'*arr les juge (AggregateLanguages, LanguageSpecification et SizeSpecification
+# de Sonarr 4.0.19 et de Radarr 7.0.3). Quand l'*arr a lui-même jugé la release
+# (payload de prise, ligne de file), son jugement fait foi.
+
+_LANGUE_INCONNUE, _LANGUE_ORIGINALE = 0, -2  # Unknown et Original dans Radarr et Sonarr
+# Le test « MULTi » de Sonarr 4.0.19 et de Radarr 7.0.3 (Parser.HasMultipleLanguages) :
+# « Titre.MULTi-GRP » n'en est pas une. La version de développement de Sonarr l'élargit
+# (tiret, crochets, multilang) : à reprendre quand elle sortira.
+_MULTI_ARR = re.compile(r"[_. ]multi[_. ]", re.IGNORECASE)
+# Conditions de format qui dépendent du contexte de la release, et pas de son seul titre.
+_CONDITIONS_CONTEXTE = ("LanguageSpecification", "SizeSpecification")
+# Les types de release de Sonarr, tels que /parse les nomme (ReleaseTypeSpecification).
+_TYPES_RELEASE = {"unknown": 0, "singleEpisode": 1, "multiEpisode": 2, "seasonPack": 3}
+
+
+def _indexers_multi(url: str, cle: str) -> dict[str, dict[Any, list[int]]]:
     """
-    Les MULTi de chaque indexeur de l'*arr contiennent-ils le français ? C'est son
-    réglage « Multi Languages », posé sur les seuls trackers français. Indexeurs
-    repérés par leur numéro dans Prowlarr, qui termine l'adresse de ceux qu'il
-    synchronise. Vide si l'*arr ne répond pas : aucune MULTi n'est alors française.
+    Les langues des MULTi de chaque indexeur de l'*arr, d'après son réglage « Multi
+    Languages » : par nom, celui que notent la file et l'historique, et par numéro
+    dans Prowlarr, qui termine l'adresse des indexeurs qu'il synchronise. Vide si
+    l'*arr ne répond pas : les MULTi gardent alors les langues de leur titre.
     """
+    multi: dict[str, dict[Any, list[int]]] = {"nom": {}, "prowlarr": {}}
     try:
         indexeurs = _arr_request("GET", url, cle, "indexer") or []
     except Exception as e:
-        log.warning("  Indexeurs illisibles, aucune MULTi n'est comptée comme française : %s", e)
-        return {}
-    multi: dict[int, bool] = {}
+        log.warning("  Indexeurs illisibles, les MULTi gardent les langues de leur titre : %s", e)
+        return multi
     for i in indexeurs:
         champs = {c.get("name"): c.get("value") for c in i.get("fields") or []}
+        langues = [x for x in champs.get("multiLanguages") or [] if isinstance(x, int)]
+        if not langues:
+            continue
+        multi["nom"][(i.get("name") or "").lower()] = langues
         m = re.search(r"/(\d+)/?$", str(champs.get("baseUrl") or ""))
         if m:
-            multi[int(m.group(1))] = _LANGUE_FRENCH in (champs.get("multiLanguages") or [])
+            multi["prowlarr"][int(m.group(1))] = langues
     return multi
+
+
+def _release_languages(arr: str, p: dict[str, Any], titre: str, multi: list[int]) -> list[int]:
+    """
+    Les langues que l'*arr donne à la release `titre`, lue par /parse (`p`), quand
+    elle vient d'un indexeur dont les MULTi ont les langues `multi`. Si le titre dit
+    MULTi, elles s'ajoutent à celles du titre ; « Original » devient la langue
+    originale du média, ou « Unknown » si elle y est déjà (AggregateLanguages).
+    Faute de langue dans le titre, /parse s'est replié sur la langue originale : ce
+    repli n'a pas lieu quand l'indexeur en apporte.
+    """
+    lues = [lang.get("id") for lang in p.get("languages") or []]
+    media = p.get("movie" if arr == "radarr" else "series") or {}
+    if not multi or not media or not _MULTI_ARR.search(titre or ""):
+        return lues
+    originale = (media.get("originalLanguage") or {}).get("id", _LANGUE_INCONNUE)
+    info = p.get("parsedMovieInfo" if arr == "radarr" else "parsedEpisodeInfo") or {}
+    du_titre = [lang.get("id") for lang in info.get("languages") or []]
+    repli = lues == [originale] and originale not in du_titre
+    langues = [] if repli else [x for x in lues if x != _LANGUE_INCONNUE]
+    langues += [x for x in multi if x not in langues]
+    if _LANGUE_ORIGINALE in langues:
+        langues.remove(_LANGUE_ORIGINALE)
+        langues.append(originale if originale not in langues else _LANGUE_INCONNUE)
+    return langues
+
+
+def _condition(s: dict[str, Any], contexte: dict[str, Any]) -> bool | None:
+    """Une condition de format jugée dans ce contexte, comme l'*arr la juge ; None si elle ne se juge pas ici."""
+    champs = {c.get("name"): c.get("value") for c in s.get("fields") or []}
+    sorte = s.get("implementation")
+    if sorte == "LanguageSpecification":
+        valeur, originale = champs.get("value"), contexte["originale"]
+        langue = originale if valeur == _LANGUE_ORIGINALE and originale != _LANGUE_INCONNUE else valeur
+        if champs.get("exceptLanguage"):
+            oui = any(x != langue for x in contexte["langues"])
+        else:
+            oui = langue in contexte["langues"]
+    elif sorte == "SizeSpecification":
+        # Des Gio, comme Gigabytes() ; la borne basse exclue, la haute comprise.
+        bas, haut = (round((champs.get(c) or 0) * 2**30) for c in ("min", "max"))
+        oui = bas < contexte["taille"] <= haut
+    elif sorte == "ReleaseTitleSpecification":
+        try:
+            oui = bool(re.search(champs.get("value") or "", contexte["titre"], re.IGNORECASE))
+        except re.error:
+            return None  # syntaxe propre au moteur .NET de l'*arr
+    elif sorte == "ReleaseTypeSpecification" and contexte.get("type") is not None:
+        oui = champs.get("value") == contexte["type"]
+    else:
+        return None
+    return not oui if s.get("negate") else oui
+
+
+def _condition_group(conditions: list[dict[str, Any]], contexte: dict[str, Any]) -> bool | None:
+    """Les conditions d'un même type : aucune obligatoire en échec, au moins une remplie (SpecificationMatchesGroup)."""
+    jugees = [(bool(s.get("required")), _condition(s, contexte)) for s in conditions]
+    if any(oui is None for _, oui in jugees):
+        return None
+    return not any(obligatoire and not oui for obligatoire, oui in jugees) and any(oui for _, oui in jugees)
+
+
+def _format_in_context(cf: dict[str, Any], au_parse: bool, reel: dict[str, Any], lu: dict[str, Any]) -> bool:
+    """
+    Le format `cf` s'applique-t-il à la release dans son contexte réel (`reel`) ?
+    /parse l'a jugé dans le sien (`lu` : langues du titre seul, taille nulle), d'où
+    `au_parse`. Les conditions qui ne dépendent pas du contexte y ont eu le même
+    sort : il se déduit le plus souvent du jugement du /parse. Sinon elles sont
+    rejugées ici ; dans le doute, ce jugement reste.
+    """
+    par_type: dict[str, list[dict[str, Any]]] = {}
+    for s in cf.get("specifications") or []:
+        par_type.setdefault(s.get("implementation") or "", []).append(s)
+    contexte = [t for t in par_type if t in _CONDITIONS_CONTEXTE]
+    autres = [t for t in par_type if t not in _CONDITIONS_CONTEXTE]
+    if not all(_condition_group(par_type[t], reel) for t in contexte):
+        return False
+    if au_parse or not autres:
+        return True  # au /parse, les autres types étaient remplis
+    if all(_condition_group(par_type[t], lu) for t in contexte):
+        return False  # le contexte du /parse remplissait le format : un autre type a échoué
+    jugements = [_condition_group(par_type[t], reel) for t in autres]
+    return None not in jugements and all(jugements)
+
+
+def _in_context(arr: str, p: dict[str, Any], titre: str, profil: dict[str, Any], multi: list[int],
+                taille: int) -> dict[str, Any]:
+    """
+    La lecture `p` du titre par /parse, remise dans le contexte de la release : les
+    langues des MULTi de son indexeur (`multi`) et sa taille. Formats, score et
+    langues deviennent ceux que l'*arr lui donne à la recherche. Inchangée si
+    /parse n'a pas reconnu le média (il ne donne alors ni langues ni score), ou
+    si le profil n'a aucun format de contexte.
+    """
+    media = p.get("movie" if arr == "radarr" else "series") or {}
+    formats = profil.get("formats_contexte") or {}
+    if not media or not formats or "languages" not in p:
+        return p
+    info = p.get("parsedMovieInfo" if arr == "radarr" else "parsedEpisodeInfo") or {}
+    commun = {
+        "originale": (media.get("originalLanguage") or {}).get("id", _LANGUE_INCONNUE),
+        # Radarr juge le titre sans le nom du film (« A Movie.2012.Multi… »), Sonarr tel quel.
+        "titre": (info.get("simpleReleaseTitle") if arr == "radarr" else None) or info.get("releaseTitle") or titre,
+        "type": _TYPES_RELEASE.get(info.get("releaseType")) if arr == "sonarr" else None,
+    }
+    lu = dict(commun, langues=[lang.get("id") for lang in p.get("languages") or []], taille=0)
+    langues = _release_languages(arr, p, titre, multi)
+    reel = dict(commun, langues=langues, taille=taille or 0)
+    trouves = list(p.get("customFormats") or [])
+    score = p.get("customFormatScore") or 0
+    for fid, (note, cf) in formats.items():
+        avant = any(f.get("id") == fid for f in trouves)
+        if _format_in_context(cf, avant, reel, lu) == avant:
+            continue
+        if avant:
+            trouves = [f for f in trouves if f.get("id") != fid]
+            score -= note
+        else:
+            trouves.append({"id": fid, "name": cf.get("name")})
+            score += note
+    return dict(p, customFormats=trouves, customFormatScore=score, languages=[{"id": x} for x in langues])
 
 
 def _quality_profile(url: str, cle: str, profil_id: int | None) -> dict[str, Any]:
@@ -5126,6 +5288,7 @@ def _quality_profile(url: str, cle: str, profil_id: int | None) -> dict[str, Any
     Plus celui des formats qui notent le mot « MULTi » (_format_multi). Plus le
     seuil du français, à l'échelle du profil : les trois quarts du score de son
     format « langue : French », ou IMPORT_ASSIST_PACK_MIN_SCORE sans ce format.
+    Plus les formats notés qui dépendent du contexte de la release (_in_context).
     """
     profil = (_arr_request("GET", url, cle, f"qualityprofile/{profil_id}") or {}) if profil_id else {}
     autorisees: set[int] = set()
@@ -5144,8 +5307,10 @@ def _quality_profile(url: str, cle: str, profil_id: int | None) -> dict[str, Any
         c.get("implementation") == "ReleaseTypeSpecification" for c in f.get("specifications") or [])}
     francais = [notes[f["id"]] for f in formats if notes.get(f.get("id"), 0) > 0 and _francais_seul(f)]
     bonus_multi = {f["id"]: notes[f["id"]] for f in formats if notes.get(f.get("id"), 0) > 0 and _format_multi(f)}
+    contexte = {f["id"]: (notes[f["id"]], f) for f in formats if f.get("id") in notes and any(
+        c.get("implementation") in _CONDITIONS_CONTEXTE for c in f.get("specifications") or [])}
     return {"autorisees": autorisees, "rangs": rangs, "bonus_pack": bonus_pack, "bonus_multi": bonus_multi,
-            "score_min": profil.get("minFormatScore") or 0,
+            "formats_contexte": contexte, "score_min": profil.get("minFormatScore") or 0,
             "seuil_fr": max(francais) * 3 // 4 if francais else IMPORT_ASSIST_PACK_MIN_SCORE}
 
 
@@ -5166,9 +5331,17 @@ def _series_title_key(titre: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", t)
 
 
-def _release_ref(url: str, cle: str, titre: str, profil: dict[str, Any]) -> dict[str, Any]:
-    """Titre de série, saison, score de formats et rang de qualité d'une release, d'après le parseur de Sonarr."""
+def _release_ref(url: str, cle: str, titre: str, profil: dict[str, Any],
+                 jugement: dict[str, Any] | None = None) -> dict[str, Any]:
+    """
+    Titre de série, saison, score de formats et rang de qualité d'une release, d'après le parseur de Sonarr.
+    Quand Sonarr l'a déjà jugée (`jugement` : formats et score du payload de prise, ou de sa ligne de file), son
+    score fait foi : il connaissait l'indexeur et la taille, et rattachait la release à la série même quand son
+    titre seul ne la désigne pas, ce qui vaut 0 au /parse.
+    """
     p = _arr_request("GET", url, cle, "parse", params={"title": titre}) or {}
+    if jugement and jugement.get("customFormatScore") is not None:
+        p = dict(p, customFormatScore=jugement["customFormatScore"], customFormats=jugement.get("customFormats") or [])
     info = p.get("parsedEpisodeInfo") or {}
     qid = ((info.get("quality") or {}).get("quality") or {}).get("id")
     return {
@@ -5219,9 +5392,10 @@ def _pack_candidate(
     seuls les fichiers de ces épisodes seront téléchargés.
     Sa qualité est autorisée par le profil, et au moins aussi bonne.
 
-    Une MULTi n'est française que si son indexeur met le français dans ses MULTi
-    (réglage « Multi Languages » de Sonarr) : le parseur, qui ne voit que le titre,
-    ne le sait pas. Ailleurs, le bonus « MULTi » ne compte pas.
+    Chaque pack est noté comme Sonarr le noterait à la recherche (_in_context) :
+    une MULTi reçoit les langues des MULTi de son indexeur (réglage « Multi
+    Languages »), le français pour les seuls trackers français. Une MULTi restée
+    sans français ne garde pas le bonus « MULTi ».
     « American.Dragon.Jake.Long…MULTI…-OldT » (OldToonsWorld, anglophone) a huit
     pistes audio, aucune en français. Au seuil du français grâce à ce bonus, un
     pack pareil aurait pu remplacer un pack partiel en VF.
@@ -5257,7 +5431,7 @@ def _pack_candidate(
     candidats: list[tuple[int, int, int, dict[str, Any]]] = []
     vus: set[tuple[str, Any]] = set()
     autres_titres: set[str] = set()
-    multi_fr: dict[int, bool] | None = None  # lus au premier pack MULTi
+    multi: dict[Any, list[int]] | None = None  # lus au premier titre MULTi
     for r in resultats:
         titre = r.get("title") or ""
         cle_r = (titre.lower(), r.get("size"))
@@ -5283,14 +5457,14 @@ def _pack_candidate(
         if titres_admis and _series_title_key(titre_serie) not in titres_admis:
             autres_titres.add(titre_serie)
             continue
+        if multi is None and _MULTI_ARR.search(titre):
+            multi = _indexers_multi(url, cle)["prowlarr"]
+        p = _in_context("sonarr", p, titre, profil, (multi or {}).get(r.get("indexerId")) or [], r.get("size") or 0)
         qid = ((info.get("quality") or {}).get("quality") or {}).get("id")
         score, rang = _score_hors_pack(p, profil), profil["rangs"].get(qid, -1)
-        multi = sum((profil.get("bonus_multi") or {}).get(f.get("id"), 0) for f in p.get("customFormats") or [])
-        if multi and not any(lang.get("id") == _LANGUE_FRENCH for lang in info.get("languages") or []):
-            if multi_fr is None:
-                multi_fr = _indexers_multi_french(url, cle)
-            if not multi_fr.get(r.get("indexerId")):
-                score -= multi
+        bonus_multi = sum((profil.get("bonus_multi") or {}).get(f.get("id"), 0) for f in p.get("customFormats") or [])
+        if bonus_multi and not any(lang.get("id") == _LANGUE_FRENCH for lang in p.get("languages") or []):
+            score -= bonus_multi
         if qid not in profil["autorisees"] or rang < ref["rang"] or score < plancher:
             continue
         candidats.append((score, rang, r.get("seeders") or 0, r))

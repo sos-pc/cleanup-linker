@@ -313,7 +313,8 @@ INDEXEURS = [  # comme Prowlarr les synchronise : son numéro termine l'adresse
 def pack_multi(stugo, indexer_id, titre=MULTI):
     """
     Le seul pack de StuGo est une MULTi, sur l'indexeur donné. Le profil note MULTi +75, Not French -20, VFF +110. Le
-    parseur de Sonarr, sans l'indexeur, lit une MULTi en langue inconnue : 55 ; une MULTi VFF en français : 185.
+    parseur de Sonarr, sans l'indexeur, ne lit aucune langue dans une MULTi et se replie sur la langue originale de la
+    série, l'anglais : 55 ; une MULTi VFF est en français : 185.
     """
     vff = "VFF" in titre
     stugo["packs"] = [dict(stugo["packs"][0], title=titre, indexer="?", indexerId=indexer_id)]
@@ -328,7 +329,9 @@ def pack_multi(stugo, indexer_id, titre=MULTI):
         p = parse_de_base(kwargs)
         if kwargs["params"]["title"] == titre:
             p = dict(p, customFormats=[{"id": 20}, {"id": 22}] if vff else [{"id": 20}, {"id": 21}],
-                     customFormatScore=185 if vff else 55)
+                     customFormatScore=185 if vff else 55,
+                     languages=[{"id": 2, "name": "French"} if vff else {"id": 1, "name": "English"}],
+                     series=dict(p["series"], originalLanguage={"id": 1, "name": "English"}))
             p["parsedEpisodeInfo"] = dict(p["parsedEpisodeInfo"], languages=[
                 {"id": 2, "name": "French"} if vff else {"id": 0, "name": "Unknown"}])
         return p
@@ -345,9 +348,10 @@ def test_une_multi_d_un_tracker_etranger_ne_comble_qu_en_vo(stugo):
 
 
 def test_une_multi_d_un_tracker_francais_reste_francaise(stugo):
+    """Notée comme Sonarr à la recherche : le français de C411 retire « Not French » (-20), d'où 75 et non 55."""
     pack_multi(stugo, indexer_id=33)
     [verdict], _ = app.run_season_holes(contexte())
-    assert f"pris dans {MULTI}" in verdict["reason"] and "score 55" in verdict["reason"]
+    assert f"pris dans {MULTI}" in verdict["reason"] and "score 75" in verdict["reason"]
 
 
 def test_une_multi_vff_est_francaise_partout(stugo):
