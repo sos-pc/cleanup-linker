@@ -5132,6 +5132,15 @@ _MULTI_ARR = re.compile(r"[_. ]multi[_. ]", re.IGNORECASE)
 _CONDITIONS_CONTEXTE = ("LanguageSpecification", "SizeSpecification")
 # Les types de release de Sonarr, tels que /parse les nomme (ReleaseTypeSpecification).
 _TYPES_RELEASE = {"unknown": 0, "singleEpisode": 1, "multiEpisode": 2, "seasonPack": 3}
+# Les sources de qualité, telles que /parse les nomme (SourceSpecification) : les énumérations QualitySource de
+# Sonarr 4.0.19 et de Radarr 7.0.3. Puis les modificateurs de Radarr (QualityModifierSpecification).
+_SOURCES = {
+    "sonarr": {"unknown": 0, "television": 1, "televisionraw": 2, "web": 3, "webrip": 4, "dvd": 5, "bluray": 6,
+               "blurayraw": 7},
+    "radarr": {"unknown": 0, "cam": 1, "telesync": 2, "telecine": 3, "workprint": 4, "dvd": 5, "tv": 6, "webdl": 7,
+               "webrip": 8, "bluray": 9},
+}
+_MODIFICATEURS = {"none": 0, "regional": 1, "screener": 2, "rawhd": 3, "brdisk": 4, "remux": 5}
 
 
 def _indexers_multi(url: str, cle: str) -> dict[str, dict[Any, list[int]]]:
@@ -5199,13 +5208,27 @@ def _condition(s: dict[str, Any], contexte: dict[str, Any]) -> bool | None:
         # Des Gio, comme Gigabytes() ; la borne basse exclue, la haute comprise.
         bas, haut = (round((champs.get(c) or 0) * 2**30) for c in ("min", "max"))
         oui = bas < contexte["taille"] <= haut
-    elif sorte == "ReleaseTitleSpecification":
+    elif sorte in ("ReleaseTitleSpecification", "ReleaseGroupSpecification"):
+        # Le titre, ou l'équipe lue par /parse ; sans équipe, la condition n'est pas remplie, comme dans l'*arr.
+        cible = contexte["titre"] if sorte == "ReleaseTitleSpecification" else contexte.get("groupe")
         try:
-            oui = bool(re.search(champs.get("value") or "", contexte["titre"], re.IGNORECASE))
+            oui = bool(cible) and bool(re.search(champs.get("value") or "", cible, re.IGNORECASE))
         except re.error:
             return None  # syntaxe propre au moteur .NET de l'*arr
     elif sorte == "ReleaseTypeSpecification" and contexte.get("type") is not None:
         oui = champs.get("value") == contexte["type"]
+    elif sorte == "ResolutionSpecification" and contexte.get("qualite"):
+        oui = (contexte["qualite"].get("resolution") or 0) == champs.get("value")
+    elif sorte == "SourceSpecification" and contexte.get("qualite"):
+        source = _SOURCES.get(contexte.get("arr") or "", {}).get(str(contexte["qualite"].get("source") or "unknown").lower())
+        if source is None:
+            return None
+        oui = source == champs.get("value")
+    elif sorte == "QualityModifierSpecification" and contexte.get("qualite"):
+        modificateur = _MODIFICATEURS.get(str(contexte["qualite"].get("modifier") or "none").lower())
+        if modificateur is None:
+            return None
+        oui = modificateur == champs.get("value")
     else:
         return None
     return not oui if s.get("negate") else oui
@@ -5257,10 +5280,13 @@ def _in_context(arr: str, p: dict[str, Any], titre: str, profil: dict[str, Any],
         return p
     info = p.get("parsedMovieInfo" if arr == "radarr" else "parsedEpisodeInfo") or {}
     commun = {
+        "arr": arr,
         "originale": (media.get("originalLanguage") or {}).get("id", _LANGUE_INCONNUE),
         # Radarr juge le titre sans le nom du film (« A Movie.2012.Multi… »), Sonarr tel quel.
         "titre": (info.get("simpleReleaseTitle") if arr == "radarr" else None) or info.get("releaseTitle") or titre,
         "type": _TYPES_RELEASE.get(info.get("releaseType")) if arr == "sonarr" else None,
+        "qualite": (info.get("quality") or {}).get("quality") or {},
+        "groupe": info.get("releaseGroup"),
     }
     lu = dict(commun, langues=[lang.get("id") for lang in p.get("languages") or []], taille=0)
     langues = _release_languages(arr, p, titre, multi)

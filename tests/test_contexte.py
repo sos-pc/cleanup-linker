@@ -265,3 +265,62 @@ def test_regle_2_la_meme_multi_d_un_tracker_etranger_reste_inutile(monkeypatch, 
     assert verdict["decision"] == "useless"
     assert "(WEBDL-1080p, score 51)" in verdict["reason"] and "(WEBDL-1080p, score 30)" in verdict["reason"]
     assert [r["dry_run"] for r in journal("useless")] == [1]
+
+
+# ── Conditions de qualité : la langue d'abord ─────────────────────────────────
+#
+# Les bonus de qualité ne valent qu'en VF (condition « French » ajoutée) : une MULTi de C411 les gagne avec le
+# français de son indexeur, ce que /parse ne voit pas. Leurs autres conditions (résolution, source, modificateur,
+# équipe) sont alors rejugées ici.
+
+def cond(sorte, valeur, negate=False, required=True):
+    return {"implementation": sorte, "negate": negate, "required": required, "fields": [{"name": "value", "value": valeur}]}
+
+
+def vf_seulement(fid, nom, *conditions):
+    return {"id": fid, "name": nom, "specifications": [*conditions, cond("LanguageSpecification", FRANCAIS)]}
+
+
+@pytest.mark.parametrize("arr,condition,qualite,groupe,attendu", [
+    ("sonarr", cond("ResolutionSpecification", 1080), {"resolution": 1080}, None, True),
+    ("sonarr", cond("ResolutionSpecification", 1080), {"resolution": 720}, None, False),
+    ("sonarr", cond("SourceSpecification", 7), {"source": "blurayRaw"}, None, True),     # Remux de Sonarr
+    ("sonarr", cond("SourceSpecification", 6), {"source": "blurayRaw"}, None, False),
+    ("radarr", cond("SourceSpecification", 9), {"source": "bluray"}, None, True),        # BLURAY de Radarr
+    ("radarr", cond("QualityModifierSpecification", 5), {"modifier": "remux"}, None, True),
+    ("radarr", cond("QualityModifierSpecification", 5), {"modifier": "none"}, None, False),
+    ("sonarr", cond("ReleaseGroupSpecification", r"^(QTZ|KAF)$"), {}, "kaf", True),
+    ("sonarr", cond("ReleaseGroupSpecification", r"^(QTZ|KAF)$"), {}, None, False),      # sans équipe : non remplie
+    ("sonarr", cond("ResolutionSpecification", 1080, negate=True), {"resolution": 720}, None, True),
+    ("sonarr", cond("SourceSpecification", 7), {"source": "inconnue"}, None, None),       # source illisible
+    ("sonarr", cond("IndexerFlagSpecification", 1), {"resolution": 1080}, None, None),   # drapeaux : pas ici
+])
+def test_conditions_de_qualite(arr, condition, qualite, groupe, attendu):
+    contexte = {"arr": arr, "langues": [], "taille": 0, "titre": "x", "type": None, "originale": ANGLAIS,
+                "qualite": {"resolution": 0, **qualite}, "groupe": groupe}
+    assert app._condition(condition, contexte) is attendu
+
+
+def test_les_bonus_de_qualite_reserves_a_la_vf_suivent_le_francais_de_l_indexeur():
+    """
+    Opti, 1080p +3000, Remux -300, équipe efficace +50 : en VF seulement. Le pack Remux 1080p de C411, MULTi sans
+    VFF dans le titre, n'a pas de français pour /parse : aucun de ces formats. Pour Sonarr, il est en VF.
+    """
+    formats = {
+        31: (20000, {"id": 31, "name": "Opti · Audio français", "specifications": [cond("LanguageSpecification", FRANCAIS, required=False)]}),
+        33: (3000, vf_seulement(33, "Opti · 1080p", cond("ResolutionSpecification", 1080, required=False))),
+        38: (-300, vf_seulement(38, "Opti · Remux", cond("SourceSpecification", 7))),
+        44: (50, vf_seulement(44, "Opti · Teams efficaces", cond("ReleaseGroupSpecification", r"^(QTZ|KAF)$"))),
+        45: (100, {"id": 45, "name": "Hors VF · 1080p", "specifications": [
+            cond("ResolutionSpecification", 1080), cond("LanguageSpecification", FRANCAIS, negate=True)]}),
+    }
+    titre = "Show.S01.MULTi.1080p.BluRay.REMUX.AVC-KAF"
+    p = dict(lecture(titre, [ANGLAIS], [INCONNUE], releaseType="seasonPack", releaseGroup="KAF",
+                     quality={"quality": {"resolution": 1080, "source": "blurayRaw"}}),
+             customFormats=[{"id": 45}], customFormatScore=100)
+    profil = {"formats_contexte": formats}
+    vf = app._in_context("sonarr", p, titre, profil, [-2, FRANCAIS], 20 * GIO)
+    assert {f["id"] for f in vf["customFormats"]} == {31, 33, 38, 44}
+    assert vf["customFormatScore"] == 20000 + 3000 - 300 + 50
+    # Sans le réglage de l'indexeur, elle reste une VO : seul le petit bonus de résolution hors VF compte.
+    assert app._in_context("sonarr", p, titre, profil, [], 20 * GIO)["customFormatScore"] == 100
