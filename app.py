@@ -3805,10 +3805,16 @@ _ID_SOURCES = (("remux", "BluRay Remux"), ("bluray", "BluRay"), ("webdl", "WEB-D
                ("hdtv", "HDTV"), ("dvd", "DVDRip"))
 
 
+# Lettres latines que la décomposition Unicode ne ramène pas à l'ASCII : sans elles,
+# « Smørrebrød » perdrait ses « ø » et ne serait plus « Smorrebrod ».
+_ID_TRANSLITTERATION = str.maketrans({"ø": "o", "Ø": "O", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ß": "ss",
+                                      "đ": "d", "Đ": "D", "ł": "l", "Ł": "L", "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th"})
+
+
 def _id_mots(texte: str) -> list[str]:
     """Mots d'un texte, en minuscules, sans accents ni ponctuation."""
-    s = unicodedata.normalize("NFKD", texte or "").encode("ascii", "ignore").decode().lower()
-    return re.findall(r"[a-z0-9]+", s)
+    s = unicodedata.normalize("NFKD", (texte or "").translate(_ID_TRANSLITTERATION))
+    return re.findall(r"[a-z0-9]+", s.encode("ascii", "ignore").decode().lower())
 
 
 def _id_utiles(mots: list[str]) -> list[str]:
@@ -3834,23 +3840,43 @@ def _id_annees(nom: str) -> list[int]:
     return [int(a) for a in re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", nom or "")]
 
 
+def _id_ecriture_latine(titre: str) -> bool:
+    """
+    Toutes les lettres du titre sont latines, accentuées ou non : les mots qu'en
+    garde _id_mots le désignent en entier. Un titre en partie thaï, japonais ou
+    cyrillique ne garde que ses mots latins, souvent un seul mot générique.
+    """
+    return all("LATIN" in unicodedata.name(c, "") or unicodedata.normalize("NFKD", c).isascii()  # « 2ᵉ »
+               for c in titre or "" if c.isalpha())
+
+
 def _id_titre_reconnu(nom: str, titres: list[str], annee: int | None) -> str | None:
     """
     Le titre connu dont tous les mots utiles sont, dans l'ordre, dans la partie titre
-    du nom ; None sinon. L'année du nom, s'il en porte une, doit être celle du média
-    à un an près. Un titre d'un seul mot utile exige cette année dans le nom.
+    du nom ; le plus précis (le plus de mots utiles) si plusieurs le sont ; None sinon.
+    L'année du nom, s'il en porte une, doit être celle du média à un an près. Un titre
+    d'un seul mot utile exige cette année dans le nom.
+
+    Un titre écrit en partie dans un autre alphabet est ignoré. « Pokémon:
+    การผจญภัยของพิคาชูและโคโค », titre thaï de « Les secrets de la jungle », se
+    réduisait au seul mot « pokemon » : avec l'année à un an près, il aurait confirmé
+    n'importe quel film Pokémon de 2019 à 2021 (le 2 décembre 2026, le titre français
+    correspondait aussi, et la release était la bonne).
     """
     annees = _id_annees(nom)
     if annees and annee and not any(abs(a - annee) <= 1 for a in annees):
         return None
     zone = _id_utiles(_id_zone(nom))
+    retenu, precision = None, 0
     for t in titres:
+        if not _id_ecriture_latine(t):
+            continue
         cherches = _id_utiles(_id_mots(re.sub(r"\(\d{4}\)", " ", t or "")))
         if not cherches or (len(cherches) == 1 and not annees):
             continue
-        if _id_dans_l_ordre(cherches, zone):
-            return t
-    return None
+        if len(cherches) > precision and _id_dans_l_ordre(cherches, zone):
+            retenu, precision = t, len(cherches)
+    return retenu
 
 
 def _id_nom_refait(nom: str, titre_arr: str, annee: int | None = None, code: str = "") -> str:

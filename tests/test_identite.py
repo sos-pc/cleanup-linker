@@ -27,12 +27,40 @@ CAS_IDENTITE = [
      ["Pokémon: Diancie - Princess of the Diamond Domain", "Diancie, Princess of the Ore Country"], 2014, True),
     ("Pokemon.Movie.17.Diancie.and.the.Cocoon.of.Destruction.2014.720p",
      ["Pokémon: Diancie - Princess of the Diamond Domain", "Diancie, Princess of the Ore Country"], 2014, False),
+    # Un titre en partie thaï se réduisait au seul mot « pokemon » : il ne confirme plus rien.
+    ("Pokemon.le film.Les.secrets.de.la.jungle.2021.MULTi.VFF.1080p", ["Pokémon: การผจญภัยของพิคาชูและโคโค"], 2020, False),
+    ("Pokemon.Detective.Pikachu.2019.MULTi.1080p",
+     ["Pokémon: การผจญภัยของพิคาชูและโคโค", "Pokémon, le film : Les secrets de la jungle"], 2020, False),
+    ("Pokemon.le film.Les.secrets.de.la.jungle.2021.MULTi.VFF.1080p",
+     ["Pokémon: การผจญภัยของพิคาชูและโคโค", "Pokémon, le film : Les secrets de la jungle"], 2020, True),
+    # Accents et lettres latines particulières restent latins.
+    ("Amelie.2001.FRENCH.1080p", ["Le Fabuleux Destin d'Amélie Poulain", "Amélie"], 2001, True),
+    ("Smorrebrod.I.Mit.Hjerte.2019.1080p", ["Smørrebrød i mit hjerte"], 2019, True),
 ]
 
 
 @pytest.mark.parametrize("nom,titres,annee,attendu", CAS_IDENTITE)
 def test_titre_reconnu(nom, titres, annee, attendu):
     assert (app._id_titre_reconnu(nom, titres, annee) is not None) is attendu
+
+
+def test_le_titre_le_plus_precis_est_retenu():
+    """Le journal cite la preuve : quatre mots plutôt qu'un seul."""
+    nom = "Pokemon.le film.Les.secrets.de.la.jungle.2021.MULTi.VFF.1080p"
+    titres = ["Pokémon", "Pokémon, le film : Les secrets de la jungle"]
+    assert app._id_titre_reconnu(nom, titres, 2020) == "Pokémon, le film : Les secrets de la jungle"
+
+
+@pytest.mark.parametrize("titre,latin", [
+    ("Pokémon, le film : Les secrets de la jungle", True),
+    ("Smørrebrød i mit hjerte", True),
+    ("Œdipe roi — 2ᵉ partie", True),
+    ("Pokémon: การผจญภัยของพิคาชูและโคโค", False),
+    ("劇場版ポケットモンスター ココ", False),
+    ("Покемон: Тайны джунглей", False),
+])
+def test_ecriture_latine(titre, latin):
+    assert app._id_ecriture_latine(titre) is latin
 
 
 @pytest.mark.parametrize("nom,titre_arr,annee,code,attendu", [
