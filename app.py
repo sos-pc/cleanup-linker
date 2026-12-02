@@ -3806,15 +3806,47 @@ _ID_SOURCES = (("remux", "BluRay Remux"), ("bluray", "BluRay"), ("webdl", "WEB-D
 
 
 # Lettres latines que la décomposition Unicode ne ramène pas à l'ASCII : sans elles,
-# « Smørrebrød » perdrait ses « ø » et ne serait plus « Smorrebrod ».
+# « Smørrebrød » perdrait ses « ø » et ne serait plus « Smorrebrod », « Kış » deviendrait « Ks ».
 _ID_TRANSLITTERATION = str.maketrans({"ø": "o", "Ø": "O", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ß": "ss",
-                                      "đ": "d", "Đ": "D", "ł": "l", "Ł": "L", "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th"})
+                                      "đ": "d", "Đ": "D", "ł": "l", "Ł": "L", "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th",
+                                      "ı": "i", "ħ": "h", "Ħ": "H", "ŋ": "ng", "Ŋ": "Ng", "ə": "e", "Ə": "E"})
+# Autre écriture courante, sans accent, de lettres accentuées : « Brücke » s'écrit aussi « Bruecke », « Låt » « Laat ».
+_ID_VARIANTES = str.maketrans({"ü": "ue", "Ü": "Ue", "ö": "oe", "Ö": "Oe", "ä": "ae", "Ä": "Ae",
+                               "å": "aa", "Å": "Aa", "ø": "oe", "Ø": "Oe"})
+# Apostrophes, et le point de « WALL·E » : un nom de release les remplace par un séparateur, ou les omet.
+_ID_APOSTROPHES = re.compile(r"['’‘`´ʼ·]")
+# Chiffres romains : « Rocky III » s'écrit aussi « Rocky 3 ».
+_ID_ROMAINS = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9",
+               "x": "10", "xi": "11", "xii": "12", "xiii": "13", "xiv": "14", "xv": "15"}
+# Une résolution : le « 1920 » de « 1920×1080 » n'est pas une année. Sans espace : « 2019 x264 » garde son année.
+_ID_RESOLUTION = re.compile(r"(?<!\d)\d{3,4}[x×]\d{3,4}(?!\d)", re.IGNORECASE)
+_ID_ANNEE = re.compile(r"(19|20)\d\d")
+
+
+def _id_ascii(texte: str) -> list[str]:
+    """Les suites de lettres et de chiffres d'un texte ramené à l'ASCII, en minuscules."""
+    s = unicodedata.normalize("NFKD", (texte or "").translate(_ID_TRANSLITTERATION))
+    return re.findall(r"[a-z0-9]+", s.encode("ascii", "ignore").decode().lower())
+
+
+def _id_jetons(texte: str) -> list[tuple[str, int]]:
+    """
+    Mots d'un texte, en minuscules, sans accents, chacun avec sa position dans le texte
+    mis en forme NFC. Toute ponctuation sépare deux mots, apostrophe typographique
+    comprise (« Wasn’t » : « wasn », « t »).
+    """
+    s = unicodedata.normalize("NFC", texte or "")
+    return [(w, m.start()) for m in re.finditer(r"[^\W_]+", s) for w in _id_ascii(m.group())]
 
 
 def _id_mots(texte: str) -> list[str]:
     """Mots d'un texte, en minuscules, sans accents ni ponctuation."""
-    s = unicodedata.normalize("NFKD", (texte or "").translate(_ID_TRANSLITTERATION))
-    return re.findall(r"[a-z0-9]+", s.encode("ascii", "ignore").decode().lower())
+    return [w for w, _ in _id_jetons(texte)]
+
+
+def _id_sans_resolution(nom: str) -> str:
+    """Le nom, sa résolution (« 1920x1080 ») remplacée par autant d'espaces : les positions ne bougent pas."""
+    return _ID_RESOLUTION.sub(lambda m: " " * len(m.group()), nom or "")
 
 
 def _id_utiles(mots: list[str]) -> list[str]:
@@ -3822,22 +3854,13 @@ def _id_utiles(mots: list[str]) -> list[str]:
     return [m for m in mots if m.isdigit() or (len(m) > 1 and m not in _ID_VIDES)]
 
 
-def _id_zone(nom: str) -> list[str]:
-    """Mots de la partie titre d'un nom de release : ce qui précède l'année, la numérotation ou la qualité."""
-    mots = _id_mots(nom)
-    for i, m in enumerate(mots):
-        if i and _ID_SUITE.match(m):
-            return mots[:i]
-    return mots
-
-
-def _id_dans_l_ordre(cherches: list[str], mots: list[str]) -> bool:
-    reste = iter(mots)
-    return all(any(c == m for m in reste) for c in cherches)
+def _id_forme(mot: str) -> str:
+    """Le mot tel qu'il est comparé : un chiffre romain devient son nombre."""
+    return _ID_ROMAINS.get(mot, mot)
 
 
 def _id_annees(nom: str) -> list[int]:
-    return [int(a) for a in re.findall(r"(?<!\d)(19\d\d|20\d\d)(?!\d)", nom or "")]
+    return [int(m) for m in _id_mots(_id_sans_resolution(nom)) if _ID_ANNEE.fullmatch(m)]
 
 
 def _id_ecriture_latine(titre: str) -> bool:
@@ -3850,55 +3873,129 @@ def _id_ecriture_latine(titre: str) -> bool:
                for c in titre or "" if c.isalpha())
 
 
+def _id_cherches(titre: str) -> list[list[frozenset[str]]]:
+    """
+    Les mots utiles d'un titre, chacun avec ses écritures admises (« rätte » : ratte ou
+    raette ; « III » : 3), pour chaque façon d'écrire ses apostrophes : un séparateur
+    (« Carlito s Way ») ou rien (« Carlitos Way »).
+    """
+    sans_annee = re.sub(r"\(\d{4}\)", " ", titre or "")
+    facons: list[list[frozenset[str]]] = []
+    for ecrit in (_ID_APOSTROPHES.sub(" ", sans_annee), _ID_APOSTROPHES.sub("", sans_annee)):
+        mots, autres = _id_mots(ecrit), _id_mots(ecrit.translate(_ID_VARIANTES))
+        if len(autres) != len(mots):
+            autres = mots
+        cherches = [frozenset({_id_forme(m), _id_forme(a)}) for m, a in zip(mots, autres) if _id_utiles([m])]
+        if cherches and cherches not in facons:
+            facons.append(cherches)
+    return facons
+
+
+def _id_lecture(cherches: list[frozenset[str]], mots: list[str]) -> tuple[list[int], int] | None:
+    """
+    Le titre `cherches` lu dans les mots d'un nom : tous ses mots, dans l'ordre,
+    d'autres mots pouvant s'intercaler, avant la suite du nom (année, numérotation,
+    qualité, langue : _ID_SUITE). Rend la position de chaque mot lu, et combien
+    ressemblaient à cette suite ; None si le titre n'y est pas en entier.
+
+    Un mot du titre qui ressemble à la suite d'un nom (« French » de « The French
+    Connection », « 2049 » de « Blade Runner 2049 ») n'est lu que dans un titre de deux
+    mots ou plus, juste après le mot du titre qui le précède, sans autre mot utile
+    entre eux : « Godzilla vs Megaguirus 2000 » n'est pas « Godzilla 2000 ». Ailleurs, il
+    termine la partie titre.
+    """
+    pris: list[int] = []
+    semblables = 0
+    for i, mot in enumerate(mots):
+        if len(pris) == len(cherches):
+            break
+        suite = bool(i and _ID_SUITE.match(mot))
+        if _id_forme(mot) in cherches[len(pris)] and not (
+                suite and (len(cherches) < 2 or _id_utiles(mots[(pris[-1] + 1 if pris else 0):i]))):
+            pris.append(i)
+            semblables += int(suite)
+        elif suite:
+            break
+    return (pris, semblables) if len(pris) == len(cherches) else None
+
+
+def _id_titre_seul(mots: list[str], pris: list[int]) -> bool:
+    """La partie titre du nom, jusqu'à sa suite, n'a pas d'autre mot utile que ceux du titre lu (positions `pris`)."""
+    fin = next((i for i in range(pris[-1] + 1, len(mots)) if _ID_SUITE.match(mots[i])), len(mots))
+    return not any(_id_utiles([mots[i]]) for i in range(fin) if i not in pris)
+
+
 def _id_titre_reconnu(nom: str, titres: list[str], annee: int | None) -> str | None:
     """
-    Le titre connu dont tous les mots utiles sont, dans l'ordre, dans la partie titre
-    du nom ; le plus précis (le plus de mots utiles) si plusieurs le sont ; None sinon.
-    L'année du nom, s'il en porte une, doit être celle du média à un an près. Un titre
-    d'un seul mot utile exige cette année dans le nom.
+    Le titre connu lu dans le nom (_id_lecture) ; le plus précis (le plus de mots
+    utiles) si plusieurs le sont ; None sinon. L'année du nom, s'il en porte une hors
+    du titre, doit être celle du média à un an près. Un titre de moins de deux mots
+    distinctifs exige cette année : un mot qui ressemble à la suite d'un nom ne compte
+    pas (« Charlotte's Web » ne serait plus que « Charlotte » dans « Charlotte.WEB »).
 
-    Un titre écrit en partie dans un autre alphabet est ignoré. « Pokémon:
+    Un titre écrit en partie dans un autre alphabet ne vaut que par ses mots latins :
+    il en faut deux distinctifs, pas seulement des nombres, et toute la partie titre
+    du nom (« Kimi no Na wa. 君の名は。 » dans « Kimi.no.Na.wa.2016 »). « Pokémon:
     การผจญภัยของพิคาชูและโคโค », titre thaï de « Les secrets de la jungle », se
     réduisait au seul mot « pokemon » : avec l'année à un an près, il aurait confirmé
     n'importe quel film Pokémon de 2019 à 2021 (le 2 décembre 2026, le titre français
     correspondait aussi, et la release était la bonne).
     """
-    annees = _id_annees(nom)
-    if annees and annee and not any(abs(a - annee) <= 1 for a in annees):
-        return None
-    zone = _id_utiles(_id_zone(nom))
+    base, ext = os.path.splitext(nom or "")
+    mots = _id_mots(_id_sans_resolution(base if ext.lower() in VIDEO_EXTENSIONS else nom))
     retenu, precision = None, 0
     for t in titres:
-        if not _id_ecriture_latine(t):
-            continue
-        cherches = _id_utiles(_id_mots(re.sub(r"\(\d{4}\)", " ", t or "")))
-        if not cherches or (len(cherches) == 1 and not annees):
-            continue
-        if len(cherches) > precision and _id_dans_l_ordre(cherches, zone):
+        latin = _id_ecriture_latine(t)
+        for cherches in _id_cherches(t):
+            lu = _id_lecture(cherches, mots) if len(cherches) > precision else None
+            if not lu:
+                continue
+            pris, semblables = lu
+            annees = [int(m) for i, m in enumerate(mots) if i not in pris and _ID_ANNEE.fullmatch(m)]
+            if annees and annee and not any(abs(a - annee) <= 1 for a in annees):
+                continue
+            distinctifs = len(cherches) - semblables
+            if latin and distinctifs < 2 and not annees:
+                continue
+            if not latin and (distinctifs < 2 or all(any(f.isdigit() for f in c) for c in cherches)
+                              or not _id_titre_seul(mots, pris)):
+                continue
             retenu, precision = t, len(cherches)
     return retenu
 
 
-def _id_nom_refait(nom: str, titre_arr: str, annee: int | None = None, code: str = "") -> str:
+def _id_nom_refait(nom: str, titre_arr: str, annee: int | None = None, code: str = "", titre_lu: str = "") -> str:
     """
     Le nom de release dont la partie titre devient le titre de l'*arr ; le reste est
-    gardé tel quel. Pour un film, le reste porte l'année de l'*arr (`annee`) : ajoutée
-    s'il ne commence pas par une année, à la place de celle de la release sinon.
-    Radarr ne relit un nom qu'à l'année qu'il connaît, quand l'identité, elle, a été
-    confirmée à un an près : « Pokemon.le film.Les.secrets.de.la.jungle.2021… » porte
-    l'année de sa sortie française, Radarr connaît le film en 2020 (Japon). Pour une
-    série, `code` (S01, S01E02) est ajouté si le nom n'a pas de numérotation.
+    gardé tel quel. La partie titre va au-delà du titre lu dans le nom (`titre_lu`,
+    celui de l'*arr par défaut), jusqu'à la suite du nom : année, numérotation,
+    qualité. Si aucun titre n'y est lu, elle s'arrête au premier mot de cette suite.
+
+    Pour un film, le reste porte l'année de l'*arr (`annee`) : ajoutée s'il ne commence
+    pas par une année, à la place de celle de la release sinon. Radarr ne relit un nom
+    qu'à l'année qu'il connaît, quand l'identité, elle, a été confirmée à un an près :
+    « Pokemon.le film.Les.secrets.de.la.jungle.2021… » porte l'année de sa sortie
+    française, Radarr connaît le film en 2020 (Japon). Pour une série, `code` (S01,
+    S01E02) est ajouté si le nom n'a pas de numérotation.
     """
     base, ext = os.path.splitext(nom or "")
-    origine = base if ext.lower() in VIDEO_EXTENSIONS else (nom or "")
-    debut = next((m.start() for i, m in enumerate(re.finditer(r"[^\W_]+", origine))
-                  if i and _ID_SUITE.match((_id_mots(m.group()) or [""])[0])), len(origine))
+    origine = unicodedata.normalize("NFC", base if ext.lower() in VIDEO_EXTENSIONS else (nom or ""))
+    jetons = _id_jetons(_id_sans_resolution(origine))
+    mots = [m for m, _ in jetons]
+    dernier = max((lu[0][-1] for cherches in _id_cherches(titre_lu or titre_arr)
+                   for lu in [_id_lecture(cherches, mots)] if lu), default=0)
+    debut = next((p for i, (m, p) in enumerate(jetons) if i > dernier and _ID_SUITE.match(m)), len(origine))
     reste = origine[debut:]
     annee_reste = re.match(r"(19|20)\d\d(?!\d)", reste)
     if annee and annee_reste and int(annee_reste.group()) != annee:
         reste = f"{annee}{reste[annee_reste.end():]}"
     elif annee and not annee_reste:
         reste = f"{annee} {reste}"
+    an_titre = re.search(r"\((\d{4})\)\s*$", titre_arr or "")
+    if an_titre:
+        # « JoJo's Bizarre Adventure (2012) » : Sonarr ne relit pas « … 2012 2012 S06E02 ». Une date
+        # (« 2024.03.15 ») garde son année.
+        reste = re.sub(rf"^{an_titre.group(1)}(?:[\s._-]+(?=[^\d\s._-])|[\s._-]*$)", "", reste)
     if code and not _ID_NUMERO.search(reste):
         reste = f"{code} {reste}"
     titre = re.sub(r"[:/\\]", " ", re.sub(r"\((\d{4})\)", r"\1", titre_arr or ""))
@@ -4002,7 +4099,7 @@ def _id_confirmee(
             return (f"vidéos trop petites pour du {qualite} : {par_minute:.1f} Mo par minute attendue, "
                     f"{arr.capitalize()} en demande au moins {mini:g}")
     code = _id_code(url, cle, media_id, records) if arr == "sonarr" and not _ID_NUMERO.search(nom) else ""
-    refait = _id_nom_refait(nom, media.get("title") or "", annee if arr == "radarr" else None, code)
+    refait = _id_nom_refait(nom, media.get("title") or "", annee if arr == "radarr" else None, code, reconnu)
     attendus = {r.get("episodeId") for r in records if r.get("episodeId")}
     raison = ""
     for essai in dict.fromkeys(x for x in (refait, _id_avec_source(refait, qualite)) if x):
@@ -4016,7 +4113,7 @@ def _id_confirmee(
         elif lue != qualite:
             raison = f"le nom refait « {essai} » changerait la qualité lue ({qualite} → {lue})"
         else:
-            an = _id_annees(nom)
+            an = [a for a in _id_annees(nom) if str(a) not in _id_mots(reconnu)]
             preuve = f"identité confirmée, « {reconnu} » dans « {nom} »" + (f", année {an[-1]}" if an else "")
             return essai, preuve, p
     return raison
@@ -4514,7 +4611,7 @@ def _trap_grab(arr: str, url: str, cle: str, dl: str, records: list[dict[str, An
 def _nom_compact(nom: str) -> str:
     """Un nom de release sans extension, ponctuation, espaces ni accents : « DDP5 1 » et « DDP 5.1 » se valent."""
     base, ext = os.path.splitext(nom)
-    return "".join(_id_mots(base if ext.lower() in VIDEO_EXTENSIONS | _NOM_SUSPECTS else nom))
+    return "".join(_id_ascii(base if ext.lower() in VIDEO_EXTENSIONS | _NOM_SUSPECTS else nom))
 
 
 def _trapped(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any]], t: dict[str, Any],
