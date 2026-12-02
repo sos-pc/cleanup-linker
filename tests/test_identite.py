@@ -51,9 +51,18 @@ def test_titre_reconnu(nom, titres, annee, attendu):
     ("Devil.May.Cry.S01.AD.MULTI.VFF.1080p.WEB.EAC3.5.1.H265-FW", "Devil May Cry (2025)", None, "",
      "Devil May Cry 2025 S01.AD.MULTI.VFF.1080p.WEB.EAC3.5.1.H265-FW"),
     ("Saison 3", "Attack on Titan", None, "S03", "Attack on Titan S03"),
+    # Sortie française un an après la sortie japonaise : le nom refait prend l'année de Radarr, seule qu'il relit.
+    ("Pokemon.le film.Les.secrets.de.la.jungle.2021.MULTi.VFF.1080p.WEBRip.x264.Eac3-EXTREME.mkv",
+     "Pokémon the Movie: Secrets of the Jungle", 2020, "",
+     "Pokémon the Movie Secrets of the Jungle 2020.MULTi.VFF.1080p.WEBRip.x264.Eac3-EXTREME"),
 ])
 def test_nom_refait(nom, titre_arr, annee, code, attendu):
     assert app._id_nom_refait(nom, titre_arr, annee, code) == attendu
+
+
+def test_la_source_deja_dans_le_nom_n_est_pas_rajoutee():
+    assert app._id_avec_source("Pokémon the Movie Secrets of the Jungle 2020.MULTi.VFF.1080p.WEBRip.x264", "WEBRip-1080p") is None
+    assert app._id_avec_source("Un Film 2020.MULTi.1080p.BluRay.REMUX.AVC", "Remux-1080p") is None
 
 
 def test_source_ajoutee_apres_l_annee():
