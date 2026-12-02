@@ -27,12 +27,71 @@ CAS_IDENTITE = [
      ["Pokémon: Diancie - Princess of the Diamond Domain", "Diancie, Princess of the Ore Country"], 2014, True),
     ("Pokemon.Movie.17.Diancie.and.the.Cocoon.of.Destruction.2014.720p",
      ["Pokémon: Diancie - Princess of the Diamond Domain", "Diancie, Princess of the Ore Country"], 2014, False),
+    # Un titre en partie thaï se réduisait au seul mot « pokemon » : il ne confirme plus rien.
+    ("Pokemon.le film.Les.secrets.de.la.jungle.2021.MULTi.VFF.1080p", ["Pokémon: การผจญภัยของพิคาชูและโคโค"], 2020, False),
+    ("Pokemon.Detective.Pikachu.2019.MULTi.1080p",
+     ["Pokémon: การผจญภัยของพิคาชูและโคโค", "Pokémon, le film : Les secrets de la jungle"], 2020, False),
+    ("Pokemon.le film.Les.secrets.de.la.jungle.2021.MULTi.VFF.1080p",
+     ["Pokémon: การผจญภัยของพิคาชูและโคโค", "Pokémon, le film : Les secrets de la jungle"], 2020, True),
+    # Accents et lettres latines particulières restent latins.
+    ("Amelie.2001.FRENCH.1080p", ["Le Fabuleux Destin d'Amélie Poulain", "Amélie"], 2001, True),
+    ("Smorrebrod.I.Mit.Hjerte.2019.1080p", ["Smørrebrød i mit hjerte"], 2019, True),
+    # Apostrophe omise, ou remplacée par un séparateur.
+    ("Carlitos.Way.1993.MULTi.1080p.BluRay", ["Carlito's Way", "L'Impasse"], 1993, True),
+    ("Carlito.s.Way.1993.MULTi.1080p", ["Carlito's Way"], 1993, True),
+    ("JoJos.Bizarre.Adventure.S05E01.MULTi.1080p", ["JoJo's Bizarre Adventure"], 2012, True),
+    # Chiffre romain ou nombre : le même mot ; un autre numéro reste un autre film.
+    ("The.NeverEnding.Story.3.1994.MULTi.1080p", ["The NeverEnding Story III"], 1994, True),
+    ("Rocky.2.1979.MULTi.1080p", ["Rocky II"], 1979, True),
+    ("Rocky.III.1980.MULTi.1080p", ["Rocky II"], 1979, False),
+    # Mot technique ou année dans le titre : lu s'il suit le mot précédent du titre ; il ne compte pas comme distinctif.
+    ("The.French.Connection.1971.MULTi.1080p", ["The French Connection"], 1971, True),
+    ("The.French.Connection.MULTi.1080p", ["The French Connection"], 1971, False),
+    ("A.Complete.Unknown.2024.MULTi.1080p", ["A Complete Unknown"], 2024, True),
+    ("Blade.Runner.2049.MULTi.2160p", ["Blade Runner 2049"], 2017, True),
+    ("Blade.Runner.1982.Final.Cut.1080p", ["Blade Runner 2049"], 2017, False),
+    ("Godzilla.Vs.Megaguirus.2000.1080p", ["Godzilla 2000"], 1999, False),
+    ("Charlottes.Web.2006.1080p", ["Charlotte's Web"], 2006, True),
+    ("Charlotte.WEB.1080p", ["Charlotte's Web"], 2006, False),
+    ("Some.Movie.DUAL.2022.1080p", ["Dual"], 2022, False),
+    # Une résolution n'est pas une année.
+    ("[Erai-raws] One Piece - 1100 [1920x1080][Multiple Subtitle]", ["One Piece"], 1999, True),
+    ("[Erai-raws] One Piece - 1100 [1920×1080][Multiple Subtitle]", ["One Piece"], 1999, True),
+    # Autres écritures : ue, oe, ae, aa, ı turc.
+    ("Die.Bruecke.1959.1080p", ["Die Brücke"], 1959, True),
+    ("Laat.Den.Raette.Komma.In.2008.1080p", ["Let the Right One In", "Låt den rätte komma in"], 2008, True),
+    ("Smoerrebroed.I.Mit.Hjerte.2019.1080p", ["Smørrebrød i mit hjerte"], 2019, True),
+    ("Kis.Uykusu.2014.1080p", ["Winter Sleep", "Kış Uykusu"], 2014, True),
+    ("Morse.2008.MULTi.1080p", ["Let the Right One In", "Låt den rätte komma in", "Morse"], 2008, True),
+    # Titre mêlé : ses mots latins ne valent que s'ils sont toute la partie titre du nom.
+    ("Kimi.no.Na.wa.2016.MULTi.1080p", ["Your Name.", "Kimi no Na wa. 君の名は。"], 2016, True),
+    ("Pokemon.the.Movie.Black.Victini.and.Reshiram.2011", ["Pokémon the Movie: ความลับของป่า"], 2011, False),
+    ("Hunger.Games.La.Revolte.Partie.1.2014.MULTi", ["Αγώνες Πείνας: Η Επανάσταση - Μέρος 1"], 2014, False),
 ]
 
 
 @pytest.mark.parametrize("nom,titres,annee,attendu", CAS_IDENTITE)
 def test_titre_reconnu(nom, titres, annee, attendu):
     assert (app._id_titre_reconnu(nom, titres, annee) is not None) is attendu
+
+
+def test_le_titre_le_plus_precis_est_retenu():
+    """Le journal cite la preuve : quatre mots plutôt qu'un seul."""
+    nom = "Pokemon.le film.Les.secrets.de.la.jungle.2021.MULTi.VFF.1080p"
+    titres = ["Pokémon", "Pokémon, le film : Les secrets de la jungle"]
+    assert app._id_titre_reconnu(nom, titres, 2020) == "Pokémon, le film : Les secrets de la jungle"
+
+
+@pytest.mark.parametrize("titre,latin", [
+    ("Pokémon, le film : Les secrets de la jungle", True),
+    ("Smørrebrød i mit hjerte", True),
+    ("Œdipe roi — 2ᵉ partie", True),
+    ("Pokémon: การผจญภัยของพิคาชูและโคโค", False),
+    ("劇場版ポケットモンスター ココ", False),
+    ("Покемон: Тайны джунглей", False),
+])
+def test_ecriture_latine(titre, latin):
+    assert app._id_ecriture_latine(titre) is latin
 
 
 @pytest.mark.parametrize("nom,titre_arr,annee,code,attendu", [
@@ -55,9 +114,44 @@ def test_titre_reconnu(nom, titres, annee, attendu):
     ("Pokemon.le film.Les.secrets.de.la.jungle.2021.MULTi.VFF.1080p.WEBRip.x264.Eac3-EXTREME.mkv",
      "Pokémon the Movie: Secrets of the Jungle", 2020, "",
      "Pokémon the Movie Secrets of the Jungle 2020.MULTi.VFF.1080p.WEBRip.x264.Eac3-EXTREME"),
+    # La partie titre va jusqu'au bout du titre lu, même quand il porte une année ou un mot technique.
+    ("Blade.Runner.2049.2017.MULTi.2160p.BluRay.x265-GRP.mkv", "Blade Runner 2049", 2017, "",
+     "Blade Runner 2049 2017.MULTi.2160p.BluRay.x265-GRP"),
+    ("The.French.Connection.1971.MULTi.1080p.BluRay.x264-GRP.mkv", "The French Connection", 1971, "",
+     "The French Connection 1971.MULTi.1080p.BluRay.x264-GRP"),
+    # Série enregistrée avec son année : l'année du nom n'est pas répétée, Sonarr ne relirait pas « 2012 2012 ».
+    ("JoJos Bizarre Adventure 2012 S06E02 MULTi AD 1080p NF WEB-DL AAC2.0 H.265-Tsundere-Raws",
+     "JoJo's Bizarre Adventure (2012)", None, "",
+     "JoJo's Bizarre Adventure 2012 S06E02 MULTi AD 1080p NF WEB-DL AAC2.0 H.265-Tsundere-Raws"),
+    ("JoJos.Bizarre.Adventure.2012.S06E02.MULTi.1080p.WEB", "JoJo's Bizarre Adventure (2012)", None, "",
+     "JoJo's Bizarre Adventure 2012 S06E02.MULTi.1080p.WEB"),
+    ("Ghosts.2021.S01.MULTi.1080p.WEB", "Ghosts (2021)", None, "", "Ghosts 2021 S01.MULTi.1080p.WEB"),
+    # Une date garde son année.
+    ("The.Daily.Show.2024.03.15.Guest.1080p.WEB", "The Daily Show (2024)", None, "",
+     "The Daily Show 2024 2024.03.15.Guest.1080p.WEB"),
 ])
 def test_nom_refait(nom, titre_arr, annee, code, attendu):
     assert app._id_nom_refait(nom, titre_arr, annee, code) == attendu
+
+
+def test_nom_refait_suit_le_titre_lu_dans_le_nom():
+    """Le titre français lu dans le nom, et non celui de l'*arr, dit où finit la partie titre."""
+    nom = "La.Saison.Des.Amours.2019.FRENCH.1080p.WEB.x264-GRP.mkv"
+    assert app._id_nom_refait(nom, "Love Season", 2019, "", "La saison des amours") == \
+        "Love Season 2019.FRENCH.1080p.WEB.x264-GRP"
+
+
+def test_ecritures_d_un_titre():
+    assert app._id_cherches("Carlito's Way") == [[{"carlito"}, {"way"}], [{"carlitos"}, {"way"}]]
+    assert app._id_cherches("Låt den rätte komma in") == [[{"lat", "laat"}, {"den"}, {"ratte", "raette"}, {"komma"}]]
+    assert app._id_cherches("Rocky III") == [[{"rocky"}, {"3"}]]
+    assert app._id_cherches("Devil May Cry (2025)") == [[{"devil"}, {"may"}, {"cry"}]]
+
+
+def test_une_resolution_n_est_pas_une_annee():
+    assert app._id_annees("[Erai-raws] One Piece - 1100 [1920x1080][Multiple Subtitle].mkv") == []
+    assert app._id_annees("Show.2019.1280×720.WEB") == [2019]
+    assert app._id_annees("Movie Name 2019 x264-GRP") == [2019]
 
 
 def test_la_source_deja_dans_le_nom_n_est_pas_rajoutee():
