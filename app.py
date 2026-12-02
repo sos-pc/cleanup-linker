@@ -3856,15 +3856,22 @@ def _id_titre_reconnu(nom: str, titres: list[str], annee: int | None) -> str | N
 def _id_nom_refait(nom: str, titre_arr: str, annee: int | None = None, code: str = "") -> str:
     """
     Le nom de release dont la partie titre devient le titre de l'*arr ; le reste est
-    gardé tel quel. Pour un film, `annee` est ajoutée si le reste ne commence pas par
-    une année ; pour une série, `code` (S01, S01E02) si le nom n'a pas de numérotation.
+    gardé tel quel. Pour un film, le reste porte l'année de l'*arr (`annee`) : ajoutée
+    s'il ne commence pas par une année, à la place de celle de la release sinon.
+    Radarr ne relit un nom qu'à l'année qu'il connaît, quand l'identité, elle, a été
+    confirmée à un an près : « Pokemon.le film.Les.secrets.de.la.jungle.2021… » porte
+    l'année de sa sortie française, Radarr connaît le film en 2020 (Japon). Pour une
+    série, `code` (S01, S01E02) est ajouté si le nom n'a pas de numérotation.
     """
     base, ext = os.path.splitext(nom or "")
     origine = base if ext.lower() in VIDEO_EXTENSIONS else (nom or "")
     debut = next((m.start() for i, m in enumerate(re.finditer(r"[^\W_]+", origine))
                   if i and _ID_SUITE.match((_id_mots(m.group()) or [""])[0])), len(origine))
     reste = origine[debut:]
-    if annee and not re.match(r"(19|20)\d\d", reste):
+    annee_reste = re.match(r"(19|20)\d\d(?!\d)", reste)
+    if annee and annee_reste and int(annee_reste.group()) != annee:
+        reste = f"{annee}{reste[annee_reste.end():]}"
+    elif annee and not annee_reste:
         reste = f"{annee} {reste}"
     if code and not _ID_NUMERO.search(reste):
         reste = f"{code} {reste}"
@@ -3873,10 +3880,13 @@ def _id_nom_refait(nom: str, titre_arr: str, annee: int | None = None, code: str
 
 
 def _id_avec_source(nom_refait: str, qualite: str) -> str | None:
-    """Le nom refait, avec la source de `qualite` juste après l'année ou la numérotation ; None si elle est inconnue."""
+    """
+    Le nom refait, avec la source de `qualite` juste après l'année ou la numérotation ; None si elle est inconnue,
+    ou si le nom la porte déjà : l'ajouter n'y changerait rien (« 2021 WEBRip.MULTi.VFF.1080p.WEBRip… »).
+    """
     q = (qualite or "").lower().replace("-", "")
     source = next((s for cle_q, s in _ID_SOURCES if cle_q in q), None)
-    if not source:
+    if not source or re.sub(r"[^a-z0-9]", "", source.lower()) in re.sub(r"[^a-z0-9]", "", nom_refait.lower()):
         return None
     m = _ID_ANNEE_OU_NUMERO.search(nom_refait)
     if not m:

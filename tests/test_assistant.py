@@ -115,6 +115,43 @@ def test_identite_non_confirmee_rien_ne_bouge(monkeypatch, qbit):
     assert qbit["post"] == []
 
 
+JUNGLE = "Pokemon.le film.Les.secrets.de.la.jungle.2021.MULTi.VFF.1080p.WEBRip.x264.Eac3-EXTREME"
+REFAIT_JUNGLE = "Pokémon the Movie Secrets of the Jungle 2020.MULTi.VFF.1080p.WEBRip.x264.Eac3-EXTREME"
+
+
+def test_sortie_francaise_un_an_apres_le_nom_refait_prend_l_annee_de_radarr(monkeypatch, qbit):
+    """
+    Les secrets de la jungle : sorti au Japon en 2020, en France en 2021. Radarr ne relit le film qu'en 2020 ; le
+    2 décembre 2026, la règle gardait 2021 dans le nom refait et laissait l'import bloqué.
+    """
+    def parse(kwargs):
+        titre = kwargs["params"]["title"]
+        film = ({"id": 728, "title": "Pokémon the Movie: Secrets of the Jungle", "year": 2020}
+                if titre.startswith("Pokémon the Movie Secrets of the Jungle 2020") else None)
+        return {"movie": film, "parsedMovieInfo": {"quality": {"quality": {"id": 15, "name": "WEBRip-1080p"}}},
+                "customFormatScore": 10}
+
+    routes = {
+        ("GET", "movie/728"): {"id": 728, "title": "Pokémon the Movie: Secrets of the Jungle", "year": 2020, "runtime": 99,
+                               "originalTitle": "劇場版ポケットモンスター ココ", "qualityProfileId": 1,
+                               "alternateTitles": [{"title": "Pokémon, le film : Les secrets de la jungle"}]},
+        ("GET", "history"): {"records": [{"eventType": "grabbed", "date": il_y_a(3600), "movieId": 728,
+                                          "sourceTitle": "Pokemon.Le.Film.Les.Secrets.De.La.Jungle.2021.MULTI.VFF.1080p.WEBRip.EAC3.x264-EXTREME"}]},
+        ("GET", "parse"): parse,
+        ("GET", "qualitydefinition"): [{"quality": {"name": "WEBRip-1080p"}, "minSize": 0}],
+        ("GET", "moviefile"): [],
+        ("GET", "qualityprofile/1"): {"items": []},
+    }
+    monkeypatch.setattr(app, "_arr_request", faux_arr(routes, []))
+    monkeypatch.setattr(app, "IMPORT_ASSIST_NOM_DRY_RUN", False)
+    monkeypatch.setattr(app, "IMPORT_ASSIST_IDENTITE_DRY_RUN", False)
+    t = {"hash": DL, "name": f"{JUNGLE}.mkv", "progress": 1, "category": "USERS films", "save_path": "/tmp"}
+    records = [dict(file_radarr(t["name"])[0], movieId=728)]
+    verdict, _ = lancer("radarr", records, {DL: t}, contexte({DL: t}))
+    assert verdict["decision"] == "rename"
+    assert qbit["post"] == [("rename", {"hash": DL, "name": REFAIT_JUNGLE})]
+
+
 def test_videos_trop_petites_rien_ne_bouge(monkeypatch, qbit):
     routes = routes_celles()
     routes[("GET", "qualitydefinition")] = [{"quality": {"name": "WEBDL-1080p"}, "minSize": 5}]
