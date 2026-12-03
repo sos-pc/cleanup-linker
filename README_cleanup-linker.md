@@ -102,8 +102,10 @@ services:
       - IMPORT_ASSIST_NOM_DRY_RUN=false      # règle 2 · torrent mal nommé
       - IMPORT_ASSIST_IDENTITE_DRY_RUN=false # règle 2 · identité confirmée
       - IMPORT_ASSIST_TITRES_DRY_RUN=false   # règle 2 · import par titre d'épisode
+      - IMPORT_ASSIST_ILLISIBLE_DRY_RUN=false # règle 2 · téléchargement illisible
       - IMPORT_ASSIST_PACK_DRY_RUN=false     # règle 4 · pack incomplet
       - IMPORT_ASSIST_TROUS_DRY_RUN=false    # règle 4 · saisons trouées
+      - IMPORT_ASSIST_LECTURE_DRY_RUN=false  # règle 4 · lecture propre
       - IMPORT_ASSIST_ACCORD_DRY_RUN=false   # règle 5 · bonne saison
       - IMPORT_ASSIST_MORT_DRY_RUN=false     # règle 6 · téléchargement mort
       - IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN=false  # règle 6 · mort-nés jugés plus tôt
@@ -174,8 +176,10 @@ Les variables de simulation de l'assistant (`IMPORT_ASSIST_*_DRY_RUN`) ne font a
 | `IMPORT_ASSIST_NOM_DRY_RUN` | `true` | Simulation de la règle 2 · torrent mal nommé |
 | `IMPORT_ASSIST_IDENTITE_DRY_RUN` | `true` | Simulation de l'identité confirmée de la règle 2 : le renommage d'un torrent dont le titre de release ne désigne pas le média à lui seul. Tant qu'elle simule, rien de ce qui en découle n'agit, règle 7 comprise |
 | `IMPORT_ASSIST_TITRES_DRY_RUN` | `true` | Simulation de l'import par titre d'épisode de la règle 2 (Sonarr) |
+| `IMPORT_ASSIST_ILLISIBLE_DRY_RUN` | `true` | Simulation du téléchargement illisible de la règle 2 : le renommage d'un téléchargement dont l'*arr ne lit pas le nom (« Unable to parse file »). Tant qu'elle simule, rien de ce qui en découle n'agit, règle 7 comprise |
 | `IMPORT_ASSIST_PACK_DRY_RUN` | `true` | Simulation de la règle 4 · pack incomplet |
 | `IMPORT_ASSIST_TROUS_DRY_RUN` | `true` | Simulation des saisons trouées (règle 4). Elles suivent aussi la simulation de la règle 4 |
+| `IMPORT_ASSIST_LECTURE_DRY_RUN` | `true` | Simulation de la lecture propre de la règle 4 : vidéos et releases que Sonarr ne sait pas lire, trous comblés depuis le disque. Elle suit aussi la simulation de la règle 4, et celle des saisons trouées pour celles-ci. En simulation, ce qu'elle aurait fait de plus est journalisé à part |
 | `IMPORT_ASSIST_PACK_MIN_SCORE` | `50` | Score de formats minimal d'un pack complet de remplacement, sans le bonus de pack. Il peut être plus bas que celui du pack incomplet : mieux vaut une saison sans trou. En dessous, un pack d'une autre langue ne sert qu'à combler les trous, fichier par fichier. Vaut pour les profils sans format « langue : French » à une seule condition ; ceux qui en ont un, comme le profil Opti, prennent les trois quarts de son score (15000) |
 | `PROWLARR_URL` | — | URL Prowlarr, où la règle 4 cherche les packs complets. Vide = elle signale les packs partiels sans rien remplacer |
 | `PROWLARR_API_KEY` | — | Clé API Prowlarr (Settings → General) |
@@ -709,8 +713,8 @@ Un seul passage tourne à la fois, quel que soit le process gunicorn qui le lanc
 | Règle | Interrupteur | Ce qu'elle fait |
 |-------|--------------|-----------------|
 | 1 · débloquer la file | `IMPORT_ASSIST_DRY_RUN=false` | Sort de la file un téléchargement déjà importé, et cherche ses épisodes manquants |
-| 2 · torrent mal nommé | `IMPORT_ASSIST_NOM_DRY_RUN=false`, `IMPORT_ASSIST_IDENTITE_DRY_RUN=false` pour l'identité confirmée, et `IMPORT_ASSIST_TITRES_DRY_RUN=false` pour l'import par titre d'épisode | Renomme un torrent que l'*arr ne reconnaît pas, avec le titre de sa release, ou avec un nom refait une fois l'identité confirmée sans l'identifiant de l'indexeur, pour qu'il l'importe lui-même. À défaut, importe les épisodes d'après le titre que porte chaque vidéo |
-| 4 · pack incomplet | `IMPORT_ASSIST_PACK_DRY_RUN=false`, et `IMPORT_ASSIST_TROUS_DRY_RUN=false` pour les saisons trouées | Remplace un pack de saison partiel par un pack complet, ou comble ses trous. Comble aussi par un pack les trous d'une saison demandée qu'aucune release à l'unité n'apporte |
+| 2 · torrent mal nommé | `IMPORT_ASSIST_NOM_DRY_RUN=false`, `IMPORT_ASSIST_IDENTITE_DRY_RUN=false` pour l'identité confirmée, `IMPORT_ASSIST_TITRES_DRY_RUN=false` pour l'import par titre d'épisode, et `IMPORT_ASSIST_ILLISIBLE_DRY_RUN=false` pour un téléchargement illisible | Renomme un torrent que l'*arr ne reconnaît pas, ou ne sait pas lire, avec le titre de sa release, ou avec un nom refait une fois l'identité confirmée sans l'identifiant de l'indexeur, pour qu'il l'importe lui-même. À défaut, importe les épisodes d'après le titre que porte chaque vidéo |
+| 4 · pack incomplet | `IMPORT_ASSIST_PACK_DRY_RUN=false`, `IMPORT_ASSIST_TROUS_DRY_RUN=false` pour les saisons trouées, et `IMPORT_ASSIST_LECTURE_DRY_RUN=false` pour la lecture propre | Remplace un pack de saison partiel par un pack complet, ou comble ses trous. Comble aussi par un pack les trous d'une saison demandée qu'aucune release à l'unité n'apporte, d'abord depuis le disque. Lit elle-même les vidéos et les releases que Sonarr ne sait pas lire |
 | 5 · bonne saison | `IMPORT_ASSIST_ACCORD_DRY_RUN=false` | Range dans la bonne saison TVDB ce que Seerr a demandé sous un autre numéro |
 | 6 · téléchargement mort | `IMPORT_ASSIST_MORT_DRY_RUN=false`, et `IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN=false` pour les mort-nés | Lance une autre version en parallèle d'un téléchargement qui ne reçoit plus rien ; la première finie gagne |
 | 7 · téléchargement inutile | `IMPORT_ASSIST_INUTILE_DRY_RUN=false`, et `IMPORT_ASSIST_PIEGE_DRY_RUN=false` pour les releases piégées | Sort de la file, sans blacklist, un téléchargement bloqué qui n'apporterait rien, et le met en corbeille, où il continue de seeder. Une release piégée, elle, est blacklistée par l'*arr et arrêtée |
@@ -823,12 +827,15 @@ Le journal dit combien de vidéos sont rangées sous un autre numéro que celui 
 
 Elle a son propre interrupteur, `IMPORT_ASSIST_TITRES_DRY_RUN`, en simulation par défaut.
 
+**Téléchargement illisible.** L'*arr ne lit parfois ni le nom de la vidéo, ni celui de son dossier, ni celui du torrent : chacun de ses messages est « Unable to parse file ». Sword for Truth (1990), le 3 décembre 2026 : la release prise s'appelait `Sword for Truth 1990 [480p-AAC-Dual Audio]`, le torrent `[MCR] Sword for Truth [480p-AAC-Dual Audio][9AB34DBD]`, sans année, et Radarr n'y voyait aucun film. Un tel téléchargement est traité comme un blocage « matched by ID », avec les mêmes contrôles : le torrent prend le titre de la release, ou un nom refait une fois l'identité confirmée. Seulement pour un film, ou une vidéo seule : Sonarr ne numérote pas les vidéos d'un pack d'après le nom du torrent. Un message au moins qui dit autre chose, et le téléchargement n'est pas illisible. Elle a son propre interrupteur, `IMPORT_ASSIST_ILLISIBLE_DRY_RUN`, en simulation par défaut. Tant qu'il simule, rien de ce qui en découle n'agit, règle 7 comprise.
+
 Verdicts : `rename` (torrent renommé), `import-titles` (importé par titre d'épisode), `useless` (rien à apporter, voir la règle 7), `rename-suspect`, `rename-blocked`, `rename-orphan` et `rename-failed` (à voir à la main), et `ignored:…` (rien à faire, avec la raison).
 
 ```
 INFO     ✓ [règle 2 · torrent mal nommé] [radarr] Resident.Evil.2026.2026.1080p.AMZN.WEB-DL.DDP5.1.H.264-KyoGo.mkv : le titre de la release désigne bien Resident Evil (2026) : torrent renommé Resident.Evil.2026.VOSTFR.1080p.WEB.EAC3.5.1.H264-KyoGo → Radarr l'importera seul
 INFO     [SIMULATION] ✓ [règle 2 · torrent mal nommé] [radarr] Celles.Qu.On.N.A.Pas.Eues.1981.TRUEFRENCH.1080p.CNLP.WEB.x264.EAC3-STORiES.mkv : identité confirmée, « Celles qu'on n'a pas eues » dans « Celles.Qu.On.N.A.Pas.Eues.1981.TRUEFRENCH.1080p.CNLP.WEB.x264.EAC3-STORiES.mkv », année 1981 : torrent renommé The Ones That Got Away 1981.TRUEFRENCH.1080p.CNLP.WEB.x264.EAC3-STORiES → Radarr l'importera seul
 INFO     ⏭ [règle 2 · torrent mal nommé] [sonarr] Ghosts.S06E01.NORDiC.1080p.VIAP.WEB-DL.DDP5.1.H.264-ADDICTION.mkv : aucun titre connu de Ghosts (US) dans le nom, à la bonne année : seul l'identifiant de l'indexeur relie ce téléchargement au média
+INFO     [SIMULATION] ✓ [règle 2 · torrent mal nommé] [radarr] [MCR] Sword for Truth [480p-AAC-Dual Audio][9AB34DBD] : Radarr ne lit pas le nom du téléchargement (« Unable to parse file »), le titre de la release désigne bien Sword for Truth (1990) : torrent renommé Sword for Truth 1990 [480p-AAC-Dual Audio] → Radarr l'importera seul
 ```
 
 ### Règle 4 · pack incomplet : pack de saison partiel
@@ -907,11 +914,12 @@ Le pack trouvé ne télécharge que les fichiers des trous, dans la catégorie d
 Garde-fous :
 - 2 saisons au plus par passage, car chaque recherche interroge tous les indexeurs ;
 - une saison déjà examinée ne l'est de nouveau qu'après 3 jours, une erreur après 24 h ;
-- rien tant qu'un pack ajouté pour la saison est encore en route ;
+- rien tant qu'un pack ajouté pour la saison, ou qui en apporte des trous, est encore en route ;
 - la même limite que les remplacements : 2 par saison et par semaine ;
 - une vieille série incomplète, non demandée, ne se comble pas d'elle-même.
 
 Verdicts :
+- `pack-hole-disk` (trous comblés depuis le disque, voir la lecture propre) ;
 - `pack-hole-fill` (pack pris pour les trous) ;
 - `pack-hole-none` (aucun pack ne les apporte) ;
 - `pack-hole-skip` (limite atteinte, ou aucun client) ;
@@ -924,6 +932,30 @@ INFO     [SIMULATION] ✓ [règle 4 · pack incomplet] [sonarr] StuGo S01 : 31 �
 ```
 INFO     [SIMULATION] ✓ [règle 4 · pack incomplet] [sonarr] Kengan.Ashura.S01.MULTI.VFF.1080p.WEBRip.EAC3.2.0.x265-SQUEEZE : pack partiel : 12/24 épisodes attendus de la saison 1 → remplacé par Kengan.Ashura.S01.MULTi.VFF.1080p.WEBRiP.EAC3.2.0.x265-T3KASHi (C411, 15 sources, score 195)
 INFO     [SIMULATION] ⏭ [règle 4 · pack incomplet] [sonarr] Ranma ep 15-21 : pas un pack de saison
+```
+
+**Lecture propre.** Le parseur de Sonarr ne lit pas les vieux OAV ni les rips de DVD, et il confond deux séries du même nom. Les demandes du 2 décembre 2026 en ont montré quatre cas :
+- `[Fansubber]_Ninja_Resurrection_-_01_[7FEC8F14].mkv`, `Hakkenden 08.avi` : ni « S01E01 », ni numéro qu'il rattache à une série standard ;
+- `[1998] Ninja Resurrection_魔界轉生 (魔界転生)_OVA` : la release n'a pas de « S01 », et la recherche « Ninja Resurrection S01 » ne la trouve pas ;
+- `[hchcsen] Rurouni Kenshin S01E01 Handsome Swordsman of Legend…` : Sonarr range la série de 1996 sous le remake de 2023, et lisait 0 épisode sur 27 dans le bon pack ;
+- Blood Reign, demandé en film et en série : les deux épisodes de l'OAV étaient déjà sur le disque, dans le torrent du film, et la série restait vide.
+
+La règle lit alors elle-même, sans contredire Sonarr : une vidéo qu'il range sous la série garde sa lecture, même dans une autre saison.
+- **Une vidéo qu'il range sous une autre série du même nom** est de celle-ci si le titre exact de son épisode, de même numéro, suit son « SxxEyy », et que celui de l'épisode de l'autre série ne le suit pas.
+- **Une vidéo dont il ne tire aucun épisode** se lit à son nom : « S01E05 » ou « 1x05 » ; à défaut, un numéro dit comme tel (« Episode 05 », « E05 », « OAV 1 », « #3 ») ; à défaut, un nombre seul, ni année, ni résolution, ni codec, ni « 5.1 ». Deux numéros différents, une bande-annonce, un générique, un bonus, une image de disque (`.iso`, `VIDEO_TS`) : rien n'est lu. Un numéro sans saison est le numéro absolu de l'épisode. Il n'est sûr que si la série n'a qu'une saison, ou si les vidéos vont exactement de 1 au nombre d'épisodes de la série : une saison 2 numérotée de 1 à 7 se lirait sinon comme la saison 1. Pour deux vidéos d'un même épisode, la plus grande seule : le pack de Ninja Resurrection en a trois versions.
+- **Une release qu'il ne range pas sous la saison**, ni sous une autre série, peut encore servir. Il faut que Prowlarr la range en films ou en séries (pas la bande originale), et que son nom porte un titre connu de la série, une fois mis de côté le groupe, la saison, l'année et les langues qui le précèdent. Une année parmi elles doit être celle de la série, à un an près. Un épisode seul (« S01E05 ») n'est jamais un pack. La release prend alors un **nom refait**, que Sonarr doit relire comme la saison complète de la série : le titre de la série, « S01 », puis la suite du nom sans sa numérotation, et enfin les mentions de tête, groupe en premier s'il le faut, comme `Ninja Resurrection S01 魔界轉生 (魔界転生)_OVA`. C'est sous ce nom que le torrent est ajouté, et que Sonarr le suit jusqu'à l'import. Sans source dans son nom, sa qualité est inconnue de Sonarr : le pack ne fait alors que combler les trous, comme un pack d'une autre langue.
+
+Pour les saisons trouées, la lecture propre :
+1. **cherche d'abord sur le disque**, dans les torrents hors corbeille et hors de la file de Sonarr dont le nom porte un titre connu de la série. Leurs vidéos entières (cochées, téléchargées, présentes) sont lues comme celles d'un pack. Une vidéo n'est prise que si tous ses épisodes sont des trous, et pas si elle a déjà un lien sous une autre série, d'après l'index. Elle est importée en lien dur, sans `downloadId` : rien n'est téléchargé, rien n'est suivi. Sa qualité est celle que Sonarr lit dans son nom, à défaut dans celui de son torrent, inconnue sinon. Le torrent d'un film peut servir : un OAV demandé en film et en série est gardé deux fois, comme Blood Reign ;
+2. **cherche ensuite « Titre S01 », puis le titre seul** si la première recherche ne donne rien : les releases d'OAV n'ont pas de « S01 ». Une même requête n'est faite qu'une fois par saison examinée ;
+3. **admet un pack de plusieurs saisons**. Il comble aussi les trous des autres saisons, qu'on ne recherche plus tant qu'il est en route.
+
+Au grab et après l'import, un pack partiel est lu de la même façon. Le `.torrent` d'un pack ajouté est lu à l'ajout, et la lecture de chaque vidéo est gardée (`pack_replace.files`). Sonarr importe ce qu'il sait lire ; à la fin du remplacement, les vidéos qu'il ne numérote pas (« Invalid season or episode ») sont importées en lien dur d'après cette lecture.
+
+Elle a son propre interrupteur, `IMPORT_ASSIST_LECTURE_DRY_RUN`, en simulation par défaut. Il suit aussi celui de la règle 4, et celui des saisons trouées pour celles-ci. En simulation, la règle lit comme avant et décide seule. Ce que la lecture propre aurait fait de plus est journalisé à part, en simulation : `pack-hole-disk`, `pack-hole-fill` précédé de « lecture propre : », et « (lecture propre, en simulation : 27/27) » dans le verdict d'un pack partiel.
+
+```
+INFO     [SIMULATION] ✓ [règle 4 · pack incomplet] [sonarr] Blood Reign: Curse of the Yoma S01 : 2 épisode(s) diffusé(s) depuis plus de 24 h, sans fichier ni téléchargement → 2 comblé(s) depuis le disque, sans téléchargement : 2 vidéo(s) de « [Kuraze] Blood Reign - Curse of the Yoma (DVD H264 Hi10p AC3) », importée(s) en lien dur
 ```
 
 ### Règle 5 · bonne saison : accorder la demande Seerr et la saison Sonarr
@@ -1127,7 +1159,7 @@ docker exec -e IMPORT_ASSIST_NOM_DRY_RUN=false cleanup-linker \
   python -c "import app; app.run_import_assist(source='passage manuel')"
 ```
 
-**Les tests.** Le dossier `tests/` vérifie l'identité confirmée (règle 2), la release piégée (règle 7) et les mort-nés (règle 6), avec des noms de releases réels. Il vérifie aussi la porte Jellyfin, avec de vrais fichiers et de vrais hardlinks dans un dossier jetable : doublon retiré (le cas Westworld), copie gérée des deux côtés, film de la bibliothèque « Films », déplacement connu ou non de l'index. Et la sync, de la même façon : montage `/data/Media` perdu, qBittorrent vide, doublons sans torrent, reprise après un échec, garde-fou de `/cleanup`. Et la corbeille, avec un faux qBittorrent qui répond comme la version 5.2 : dossiers jumeaux, torrent de corbeille déjà présent, refus de qBittorrent, place prise dans la corbeille, erreur au milieu du geste. Et `/restore` : torrent de corbeille, vrai torrent sans catégorie d'origine, vrai torrent avec catégorie. Et les saisons trouées, sur le cas StuGo : trous comptés, délais, simulation, garde-fou des anthologies, client de la série. Et le cas Pokémon : version Netflix importée par titre d'épisode, fichier 480p remplacé, rien remplacé à qualité égale, règle 7 quand rien n'est apporté, sortie de file, titres admis par la règle 4 (Monster et Pokémon Horizons toujours écartés), requêtes de pack, saison tenue par un magnet mort, demandes par saison. Et la règle 6 : une course seulement pour un film ou un épisode surveillé et sans fichier, et une course close quand plus rien ne l'attend. Et l'état du flux : états des demandes et des téléchargements, instantané complet contre de faux services, service en panne, journal jour par jour, page et route. Les tests de bout en bout passent par le vrai code, avec de faux Sonarr, Radarr et qBittorrent : aucun appel réseau, une base SQLite jetable. GitHub les lance avant de construire chaque image.
+**Les tests.** Le dossier `tests/` vérifie l'identité confirmée (règle 2), la release piégée (règle 7) et les mort-nés (règle 6), avec des noms de releases réels. Il vérifie aussi la porte Jellyfin, avec de vrais fichiers et de vrais hardlinks dans un dossier jetable : doublon retiré (le cas Westworld), copie gérée des deux côtés, film de la bibliothèque « Films », déplacement connu ou non de l'index. Et la sync, de la même façon : montage `/data/Media` perdu, qBittorrent vide, doublons sans torrent, reprise après un échec, garde-fou de `/cleanup`. Et la corbeille, avec un faux qBittorrent qui répond comme la version 5.2 : dossiers jumeaux, torrent de corbeille déjà présent, refus de qBittorrent, place prise dans la corbeille, erreur au milieu du geste. Et `/restore` : torrent de corbeille, vrai torrent sans catégorie d'origine, vrai torrent avec catégorie. Et les saisons trouées, sur le cas StuGo : trous comptés, délais, simulation, garde-fou des anthologies, client de la série. Et le cas Pokémon : version Netflix importée par titre d'épisode, fichier 480p remplacé, rien remplacé à qualité égale, règle 7 quand rien n'est apporté, sortie de file, titres admis par la règle 4 (Monster et Pokémon Horizons toujours écartés), requêtes de pack, saison tenue par un magnet mort, demandes par saison. Et la règle 6 : une course seulement pour un film ou un épisode surveillé et sans fichier, et une course close quand plus rien ne l'attend. Et l'état du flux : états des demandes et des téléchargements, instantané complet contre de faux services, service en panne, journal jour par jour, page et route. Et la lecture propre, sur les demandes du 2 décembre 2026 : Sword for Truth renommé, numéros lus dans les noms de vidéos, les deux Rurouni Kenshin départagés par le titre de l'épisode, Ninja Resurrection pris sous un nom refait, Blood Reign comblé depuis le disque, pack de deux saisons, import d'après la lecture gardée, simulation de chacun. Les tests de bout en bout passent par le vrai code, avec de faux Sonarr, Radarr et qBittorrent : aucun appel réseau, une base SQLite jetable. GitHub les lance avant de construire chaque image. Ils se lancent sous Linux, comme sur GitHub : sous Windows, passer par WSL.
 
 ```bash
 pip install -r requirements.txt pytest
@@ -1208,7 +1240,7 @@ Toutes les routes, sauf `/health`, demandent le token, en paramètre `token` ou 
 | `cleanup_log` | Les moves vers la corbeille : hash, nom, catégorie d'origine, source, date |
 | `sync_log` | Les syncs : début, fin, statut (`success`, `failed`, `refused`), lignes avant et après, torrents, durée |
 | `assist_log` | Les verdicts de l'assistant : téléchargement, *arr, titre, décision, détails, simulation ou non, règle, date |
-| `pack_replace` | Les remplacements de packs de la règle 4 |
+| `pack_replace` | Les remplacements de packs de la règle 4, avec la lecture de chaque vidéo du pack ajouté (`files` : chemin dans le `.torrent` → épisodes) |
 | `dead_race` | Les courses de versions de la règle 6 : original, versions essayées, torrents de la course, dernière tentative |
 | `etat_log` | Le résumé de chaque instantané de l'état du flux : demandes à regarder, files, corbeille, fantômes, date |
 | `corbeille_log` | Les décisions de la corbeille globale : source, geste, chemins, simulation ou non, résumé, détail, torrents déplacés par l'ancien geste, date |
@@ -1251,3 +1283,10 @@ La suppression ne déplace alors rien, et le torrent devenu orphelin attend le p
 **`/assist` limité à 120 s.** gunicorn interrompt la requête au-delà, avec le passage qu'elle portait. Pour un passage long, voir [Exploitation](#exploitation).
 
 **Téléchargement détaché de son média.** Quand l'*arr a perdu le média d'un téléchargement bloqué « matched by ID », et que celui-ci serait encore utile, l'assistant le signale (`rename-orphan`). L'import manuel reste à faire.
+
+**Lecture propre : ce qu'elle ne lit pas.**
+- Un magnet : sa liste de fichiers n'est connue qu'une fois ajouté. RuTracker n'a que des magnets, comme pour Hakkenden.
+- Les DVD (`VIDEO_TS`) et les images de disque (`.iso`) : ni Sonarr ni Jellyfin ne les lisent comme des épisodes. Le coffret de Hakkenden sur OldToonsWorld est en DVD9.
+- Un titre qui porte un nombre, comme « Golgo 13 » : le nom d'une vidéo a alors deux nombres, et rien n'est lu.
+- Une release que Sonarr ne range nulle part n'est reconnue qu'à son titre, et à son année si elle en porte une. Sans année, rien ne la distingue d'un remake du même nom.
+- Une vidéo prise sous une qualité inconnue de Sonarr ne fait que combler : les upgrades la remplaceront.
