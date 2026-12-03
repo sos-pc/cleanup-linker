@@ -113,6 +113,12 @@ IMPORT_ASSIST_IDENTITE_DRY_RUN = os.getenv("IMPORT_ASSIST_IDENTITE_DRY_RUN", "tr
 # Ces titres prouvent l'identité, et rangent chaque vidéo à sa place quand la
 # release numérote autrement que TVDB. Sa propre simulation.
 IMPORT_ASSIST_TITRES_DRY_RUN = os.getenv("IMPORT_ASSIST_TITRES_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
+# Règle 2, téléchargement illisible : l'*arr ne lit ni le nom de la vidéo, ni celui de
+# son dossier, ni celui du torrent (« Unable to parse file »), alors que le titre de la
+# release désigne le média. Le torrent prend ce titre, comme pour un blocage « matched
+# by ID », avec les mêmes contrôles. Pour un film, ou une vidéo seule : Sonarr ne
+# numérote pas les vidéos d'un pack d'après le nom du torrent. Sa propre simulation.
+IMPORT_ASSIST_ILLISIBLE_DRY_RUN = os.getenv("IMPORT_ASSIST_ILLISIBLE_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
 
 # Règle 4 de l'assistant (pack incomplet) : un pack de saison partiel est
 # remplacé par un pack complet, cherché dans Prowlarr. Sa propre simulation,
@@ -137,6 +143,14 @@ IMPORT_ASSIST_PACK_MIN_SCORE = int(os.getenv("IMPORT_ASSIST_PACK_MIN_SCORE", "50
 # la saison, même d'une autre langue, comble alors ces seuls trous, comme après un
 # pack partiel. Sa propre simulation, qui suit aussi celle de la règle 4.
 IMPORT_ASSIST_TROUS_DRY_RUN = os.getenv("IMPORT_ASSIST_TROUS_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
+# Règle 4, lecture propre : les vieux OAV et les rips de DVD numérotent leurs vidéos
+# sans « S01E01 » (« Hakkenden 08.avi »), leurs releases n'ont pas de « S01 », et le
+# parseur de Sonarr n'en lit rien ; deux séries du même nom (Rurouni Kenshin, 1996 et
+# 2023) se confondent. La règle lit alors elle-même : le titre exact de l'épisode, le
+# numéro de la vidéo, le titre de la série dans la release. Les saisons trouées
+# cherchent d'abord sur le disque, puis dans Prowlarr, au besoin sans « S01 » et sur
+# plusieurs saisons. Sa propre simulation, qui suit aussi celle de la règle 4.
+IMPORT_ASSIST_LECTURE_DRY_RUN = os.getenv("IMPORT_ASSIST_LECTURE_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
 PROWLARR_URL = os.getenv("PROWLARR_URL", "").rstrip("/")
 PROWLARR_API_KEY = os.getenv("PROWLARR_API_KEY", "")
 
@@ -331,7 +345,8 @@ def init_db() -> None:
                     new_title  TEXT,
                     stage      TEXT,
                     episodes   TEXT,
-                    at         INTEGER DEFAULT (strftime('%s','now'))
+                    at         INTEGER DEFAULT (strftime('%s','now')),
+                    files      TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_pack_new ON pack_replace(new_hash);
                 CREATE INDEX IF NOT EXISTS idx_pack_old ON pack_replace(old_hash);
@@ -449,6 +464,11 @@ def init_db() -> None:
                     "WHEN decision LIKE 'pack-%' THEN 4 ELSE 1 END"
                 )
                 log.info("Colonne 'rule' ajoutée à la table assist_log")
+            # Lecture de chaque vidéo d'un pack ajouté par la règle 4 (lecture propre).
+            cols = [row[1] for row in conn.execute("PRAGMA table_info(pack_replace)").fetchall()]
+            if "files" not in cols:
+                conn.execute("ALTER TABLE pack_replace ADD COLUMN files TEXT")
+                log.info("Colonne 'files' ajoutée à la table pack_replace")
     log.info("DB initialisée")
 
 
@@ -3140,12 +3160,15 @@ def _assist_modes() -> str:
     sonarr = bool(SONARR_URL and SONARR_API_KEY)
     trous = (mode(IMPORT_ASSIST_PACK_DRY_RUN or IMPORT_ASSIST_TROUS_DRY_RUN) if SEERR_URL and SEERR_API_KEY
              else "inactives (pas de Seerr)")
-    r4 = (f"{mode(IMPORT_ASSIST_PACK_DRY_RUN)} (saisons trouées {trous})" if sonarr and PROWLARR_URL and PROWLARR_API_KEY
+    lecture = mode(IMPORT_ASSIST_PACK_DRY_RUN or IMPORT_ASSIST_LECTURE_DRY_RUN)
+    r4 = (f"{mode(IMPORT_ASSIST_PACK_DRY_RUN)} (saisons trouées {trous}, lecture propre {lecture})"
+          if sonarr and PROWLARR_URL and PROWLARR_API_KEY
           else "signale seulement (pas de Prowlarr)" if sonarr else "inactive (pas de Sonarr)")
     r5 = mode(IMPORT_ASSIST_ACCORD_DRY_RUN) if sonarr and SEERR_URL and SEERR_API_KEY else "inactive (Seerr ou Sonarr non configuré)"
     return (f"{_regle(1)} {mode(IMPORT_ASSIST_DRY_RUN)}, {_regle(2)} {mode(IMPORT_ASSIST_NOM_DRY_RUN)} "
             f"(identité confirmée {mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_IDENTITE_DRY_RUN)}, import par titre d'épisode "
-            f"{mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_TITRES_DRY_RUN) if sonarr else 'inactif (pas de Sonarr)'}), "
+            f"{mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_TITRES_DRY_RUN) if sonarr else 'inactif (pas de Sonarr)'}, "
+            f"téléchargement illisible {mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_ILLISIBLE_DRY_RUN)}), "
             f"{_regle(4)} {r4}, {_regle(5)} {r5}, {_regle(6)} {mode(IMPORT_ASSIST_MORT_DRY_RUN)} "
             f"(mort-nés après {IMPORT_ASSIST_MORT_JAMAIS_HEURES:g} h {mode(IMPORT_ASSIST_MORT_DRY_RUN or IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN)}), "
             f"{_regle(7)} {mode(IMPORT_ASSIST_INUTILE_DRY_RUN)} (releases piégées {mode(IMPORT_ASSIST_PIEGE_DRY_RUN)})")
@@ -3580,6 +3603,10 @@ def _assist_download(
                                 f"{arr.capitalize()} refuse les {refusees} vidéo(s) : la bibliothèque a déjà mieux pour chacune")
             if _matched_by_id(records):
                 return _misnamed(arr, url, cle, dl, records, t, media_id, ctx, verdict, ecarte)
+            # Règle 2, téléchargement illisible : le nom du torrent ne numérote pas les
+            # vidéos d'un pack de Sonarr ; il suffit pour un film, ou une vidéo seule.
+            if _unparsable(records) and (arr == "radarr" or len(videos) == 1):
+                return _misnamed(arr, url, cle, dl, records, t, media_id, ctx, verdict, ecarte, illisible=True)
         # Règle 2, import par titre d'épisode : ses vidéos utiles sont importées, les autres
         # n'apportent rien. Il quitte alors la file comme un import complet, et seede.
         if not _titles_done(arr, url, cle, dl, records, t, media_id, ctx, lies):
@@ -3757,6 +3784,20 @@ _NOM_DELAI = 600
 def _matched_by_id(records: list[dict[str, Any]]) -> bool:
     return any(_NOM_BLOCAGE.search(m) for r in records for s in r.get("statusMessages") or []
                for m in s.get("messages") or [])
+
+
+_ILLISIBLE = re.compile(r"unable to parse", re.IGNORECASE)
+
+
+def _unparsable(records: list[dict[str, Any]]) -> bool:
+    """
+    L'*arr ne lit rien de ce téléchargement : chacun de ses messages est « Unable to parse file ».
+    Il ne l'émet que si ni la vidéo, ni son dossier, ni le torrent ne lui disent quel média
+    c'est. Sword for Truth (1990), le 3 décembre 2026 : « Sword for Truth [480p-AAC-Dual Audio] »,
+    alors que la release prise s'appelait « Sword for Truth 1990 [480p-AAC-Dual Audio] ».
+    """
+    messages = [m for s in records[0].get("statusMessages") or [] for m in s.get("messages") or []]
+    return bool(messages) and all(_ILLISIBLE.search(m) for m in messages)
 
 
 def _sans_extension(nom: str) -> str:
@@ -4309,15 +4350,21 @@ def _import_by_titles(
 
 def _misnamed(
     arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any]], t: dict[str, Any],
-    media_id: int, ctx: dict[str, Any], verdict: dict[str, Any], ecarte: Any,
+    media_id: int, ctx: dict[str, Any], verdict: dict[str, Any], ecarte: Any, illisible: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """
-    Règle 2 sur un téléchargement bloqué « matched by ID », dont rien n'est dans la
-    bibliothèque. Le torrent prend le titre de la release, s'il désigne à lui seul ce
-    média ; sinon un nom refait, si l'identité est confirmée (_id_confirmee), sous
-    l'interrupteur de simulation de l'identité confirmée.
+    Règle 2 sur un téléchargement bloqué « matched by ID », ou que l'*arr ne sait pas lire
+    (`illisible`, _unparsable), dont rien n'est dans la bibliothèque. Le torrent prend le
+    titre de la release, s'il désigne à lui seul ce média ; sinon un nom refait, si
+    l'identité est confirmée (_id_confirmee), sous l'interrupteur de simulation de
+    l'identité confirmée. Un téléchargement illisible suit aussi le sien.
     """
     dry = ctx["apercu"] or IMPORT_ASSIST_NOM_DRY_RUN
+    if illisible:
+        dry = dry or IMPORT_ASSIST_ILLISIBLE_DRY_RUN
+        # Tant qu'elle est en simulation, rien de ce qui en découle n'agit (règle 7 comprise).
+        if IMPORT_ASSIST_ILLISIBLE_DRY_RUN:
+            ctx = dict(ctx, apercu=True)
     titre = records[0].get("title") or dl
 
     def signaler(decision: str, details: str) -> tuple[dict[str, Any], bool]:
@@ -4409,6 +4456,8 @@ def _misnamed(
 
     nom = f"{cible.get('title')} ({cible.get('year')})" if arr == "radarr" else cible.get("title")
     preuve = preuve or f"le titre de la release désigne bien {nom}"
+    if illisible:
+        preuve = f"{arr.capitalize()} ne lit pas le nom du téléchargement (« Unable to parse file »), {preuve}"
     details = f"{preuve} : torrent renommé {cible_nom} → {arr.capitalize()} l'importera seul"
     verdict.update(decision="rename", reason=details, release=cible_nom)
     if _assist_seen(dl, "rename", dry):
@@ -4861,10 +4910,23 @@ def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
     voulus = _episodes_wanted(episodes)
     if not voulus:
         return fin("pack-ok", "aucun épisode manquant dans la saison", "✓")
-    couverts = _pack_coverage(url, cle, serie_id, saison, episodes, noms) & voulus
+    lecture = not IMPORT_ASSIST_LECTURE_DRY_RUN
+    lectures: dict[Any, Any] = {}
+    couverts = _pack_coverage(url, cle, serie_id, saison, episodes, noms, propre=lecture, cache=lectures,
+                              tailles=dict(fichiers)) & voulus
+    # Lecture propre en simulation : ce qu'elle aurait lu, quand elle aurait lu autre chose.
+    note = ""
+    if not lecture:
+        try:
+            propres = _pack_coverage(url, cle, serie_id, saison, episodes, noms, propre=True, cache=lectures,
+                                     tailles=dict(fichiers)) & voulus
+            if propres != couverts:
+                note = f" (lecture propre, en simulation : {len(propres)}/{len(voulus)})"
+        except Exception as e:
+            log.error("  ⚠ [%s] [sonarr] %s : lecture propre en erreur (%s)", _regle(4), titre, e)
     if couverts == voulus:
         return fin("pack-ok", f"le pack apporte les {len(voulus)} épisodes attendus", "✓")
-    resume = f"pack partiel : {len(couverts)}/{len(voulus)} épisodes attendus de la saison {saison}"
+    resume = f"pack partiel : {len(couverts)}/{len(voulus)} épisodes attendus de la saison {saison}{note}"
     if _pack_attempts(serie_id, saison) >= _PACK_MAX_ATTEMPTS:
         return fin("pack-partial", f"{resume}, limite de remplacements atteinte pour cette saison : "
                                    "à voir à la main", "⚠")
@@ -4888,7 +4950,7 @@ def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
         _assist_record(dl, "sonarr", titre, "pack-stopped", resume, False, 4)
     try:
         with _pack_slots:
-            cand, ecartes = _pack_candidate(url, cle, serie, saison, episodes, voulus, ref, profil, {dl})
+            cand, ecartes = _pack_candidate(url, cle, serie, saison, episodes, voulus, ref, profil, {dl}, propre=lecture)
         if cand is None:
             if arrete:
                 _qbit_post("start", {"hashes": dl})
@@ -4987,7 +5049,8 @@ def _pack_after_import(
             continue
     a_couvrir = apportes | set(manquants)
     with _pack_slots:
-        cand, ecartes = _pack_candidate(url, cle, serie, saison, de_la_saison, a_couvrir, ref, profil, {dl})
+        cand, ecartes = _pack_candidate(url, cle, serie, saison, de_la_saison, a_couvrir, ref, profil, {dl},
+                                        propre=not IMPORT_ASSIST_LECTURE_DRY_RUN)
     if cand is None:
         return None, f"règle 4 : aucun pack complet trouvé{_ecarts(ecartes)}"
     # Moins bien noté que le partiel, il ne fait que combler les trous : les
@@ -5079,8 +5142,15 @@ def _pack_finish(
     entrees: list[dict[str, Any]] = []
     propositions = _arr_request("GET", url, cle, "manualimport", timeout=300,
                                 params={"downloadId": dl.upper(), "filterExistingFiles": "false"}) or []
+    # Sonarr ne numérote pas les vidéos qu'il ne sait pas lire (« Invalid season or episode ») :
+    # la lecture faite à l'ajout du pack les range, sous la simulation de la lecture propre.
+    lus = json.loads(remplacement["files"] or "{}") if "files" in remplacement.keys() else {}
+    par_lecture = 0
     for it in propositions:
         ids = [e["id"] for e in it.get("episodes") or []]
+        lu_ici = not ids and bool(lus)
+        if lu_ici:
+            ids = _episodes_lus(it.get("path") or "", lus)
         if (not ids or not it.get("quality") or (it.get("series") or {}).get("id") != serie_id
                 or not set(ids) <= prevus or not all(du_partiel(i) for i in ids)):
             continue
@@ -5089,17 +5159,25 @@ def _pack_finish(
                 continue  # déjà importé
         except OSError:
             continue
+        if lu_ici and IMPORT_ASSIST_LECTURE_DRY_RUN:
+            par_lecture += 1
+            continue
         entrees.append({
             "path": it["path"], "seriesId": serie_id, "episodeIds": ids, "quality": it["quality"],
             "languages": it.get("languages") or [], "releaseGroup": it.get("releaseGroup") or "",
-            "indexerFlags": it.get("indexerFlags") or 0, "releaseType": it.get("releaseType") or "singleEpisode",
+            "indexerFlags": it.get("indexerFlags") or 0,
+            "releaseType": "singleEpisode" if lu_ici else it.get("releaseType") or "singleEpisode",
             "downloadId": dl.upper(),
         })
     if not entrees:
+        note = (f" (lecture propre, en simulation : {par_lecture} vidéo(s) importable(s) d'après la lecture du pack)"
+                if par_lecture else "")
         return ecarte(f"{len(restants)} épisode(s) prévu(s) sans fichier importable du pack complet : "
-                      "import à finir à la main", 4, dry_run)
+                      f"import à finir à la main{note}", 4, dry_run)
 
     resume = f"pack complet de remplacement : {len(entrees)} vidéo(s) importée(s) à la place du pack partiel"
+    if par_lecture:
+        resume += f" (lecture propre, en simulation : {par_lecture} de plus d'après la lecture du pack)"
     verdict.update(decision="pack-reimport", files=len(entrees))
     if dry_run:
         if _assist_seen(dl, "pack-reimport", True):
@@ -5112,6 +5190,11 @@ def _pack_finish(
     _assist_record(dl, "sonarr", titre, "pack-reimport", resume, False, 4)
     _assist_log(4, "✓", "sonarr", titre, resume, False)
     return verdict, True
+
+
+def _episodes_lus(chemin: str, lus: dict[str, list[int]]) -> list[int]:
+    """Les épisodes notés pour cette vidéo à l'ajout du pack : sa clé est son chemin dans le .torrent."""
+    return next((ids for nom, ids in lus.items() if chemin == nom or chemin.endswith("/" + nom)), [])
 
 
 def _pack_recover() -> int:
@@ -5163,24 +5246,38 @@ def _video_names(fichiers: list[tuple[str, int]]) -> list[str]:
 
 
 def _pack_coverage(url: str, cle: str, serie_id: int, saison: int,
-                   episodes: list[dict[str, Any]], noms: list[str]) -> set[int]:
-    """Épisodes de la saison qu'apportent ces vidéos, toutes ensemble."""
-    return set().union(*_pack_file_episodes(url, cle, serie_id, saison, episodes, noms).values())
+                   episodes: list[dict[str, Any]], noms: list[str], **lecture: Any) -> set[int]:
+    """Épisodes de la saison qu'apportent ces vidéos, toutes ensemble (`lecture` : voir _pack_file_episodes)."""
+    return set().union(*_pack_file_episodes(url, cle, serie_id, saison, episodes, noms, **lecture).values())
 
 
 def _pack_file_episodes(url: str, cle: str, serie_id: int, saison: int,
-                        episodes: list[dict[str, Any]], noms: list[str]) -> dict[str, set[int]]:
+                        episodes: list[dict[str, Any]], noms: list[str], *, propre: bool = False,
+                        toutes: bool = False, cache: dict[Any, Any] | None = None,
+                        tailles: dict[str, int] | None = None) -> dict[str, set[int]]:
     """
     Épisodes de la saison qu'apporte chaque vidéo, d'après le parseur de Sonarr.
     Seul le nom du fichier compte, comme à l'import : une vidéo qui ne porte pas
     son numéro ne couvre rien, même rangée dans un dossier « S01 ».
+
+    `propre` : la lecture propre complète celle de Sonarr — titre exact de l'épisode
+    pour une vidéo qu'il range sous une autre série (_lecture_par_titre), numéro lu
+    dans le nom de celles dont il ne tire rien (_lecture_propre). `toutes` : les
+    épisodes de toutes les saisons comptent, pour un pack de plusieurs saisons ;
+    `episodes` est alors la série entière. `cache` garde les lectures de Sonarr d'un
+    appel à l'autre ; `tailles` donne la taille de chaque vidéo.
     """
-    par_numero = {e["episodeNumber"]: e["id"] for e in episodes if e.get("seasonNumber") == saison}
-    par_absolu = {e["absoluteEpisodeNumber"]: e["id"] for e in episodes
-                  if e.get("seasonNumber") == saison and e.get("absoluteEpisodeNumber")}
+    cache = {} if cache is None else cache
+    gardes = [e for e in episodes if toutes or e.get("seasonNumber") == saison]
+    par_numero = {(e.get("seasonNumber"), e["episodeNumber"]): e["id"] for e in gardes}
+    par_absolu = {e["absoluteEpisodeNumber"]: e["id"] for e in gardes if e.get("absoluteEpisodeNumber")}
     par_fichier: dict[str, set[int]] = {}
+    a_lire: list[str] = []
     for nom in noms:
-        p = _arr_request("GET", url, cle, "parse", params={"title": os.path.basename(nom)}) or {}
+        base = os.path.basename(nom)
+        if base not in cache:
+            cache[base] = _arr_request("GET", url, cle, "parse", params={"title": base}) or {}
+        p = cache[base]
         info = p.get("parsedEpisodeInfo") or {}
         couverts: set[int] = set()
         serie = p.get("series") or {}
@@ -5188,15 +5285,151 @@ def _pack_file_episodes(url: str, cle: str, serie_id: int, saison: int,
             pass
         elif serie:
             # Série reconnue : la correspondance de Sonarr fait foi, numérotation
-            # de scène comprise. Une autre série ne couvre rien.
+            # de scène comprise. Une autre série ne couvre rien, sauf, en lecture
+            # propre, par le titre exact de l'épisode.
             if serie.get("id") == serie_id:
-                couverts = {e["id"] for e in p.get("episodes") or [] if e.get("seasonNumber") == saison}
+                couverts = {e["id"] for e in p.get("episodes") or [] if toutes or e.get("seasonNumber") == saison}
+            elif propre:
+                couverts = _lecture_par_titre(nom, gardes, p.get("episodes") or [])
         elif info.get("episodeNumbers"):
-            if info.get("seasonNumber") == saison:
-                couverts = {par_numero[n] for n in info["episodeNumbers"] if n in par_numero}
+            if toutes or info.get("seasonNumber") == saison:
+                couverts = {par_numero[(info.get("seasonNumber"), n)] for n in info["episodeNumbers"]
+                            if (info.get("seasonNumber"), n) in par_numero}
         else:
             couverts = {par_absolu[n] for n in info.get("absoluteEpisodeNumbers") or [] if n in par_absolu}
         par_fichier[nom] = couverts
+        # Lue seulement si Sonarr n'en tire aucun épisode : une vidéo qu'il range dans une
+        # autre saison de la série reste à lui, même si son numéro dit autre chose.
+        if propre and not couverts and serie.get("id") in (None, serie_id) and not p.get("episodes"):
+            a_lire.append(nom)
+    if a_lire:
+        # Les numéros se lisent dans toute la série : un numéro absolu n'a de sens qu'avec toutes ses saisons.
+        cle_serie = ("episodes", serie_id)
+        if cle_serie not in cache:
+            cache[cle_serie] = _arr_request("GET", url, cle, "episode", params={"seriesId": serie_id}) or []
+        deja = set().union(*par_fichier.values())
+        for nom, eps in _lecture_propre(a_lire, cache[cle_serie], saison, toutes, tailles or {}).items():
+            par_fichier[nom] = eps - deja
+    return par_fichier
+
+
+# ── Règle 4 : lecture propre ─────────────────────────────────────────────────
+#
+# Le parseur de Sonarr ne lit pas les vieux OAV ni les rips de DVD : « Hakkenden 08.avi »,
+# « [Fansubber]_Ninja_Resurrection_-_01_[7FEC8F14].mkv » n'ont ni « S01E01 » ni numéro
+# qu'il rattache à une série standard. Et deux séries du même nom se confondent : il
+# range « [hchcsen] Rurouni Kenshin S01E01 Handsome Swordsman of Legend… » sous le remake
+# de 2023, et la règle 4 a lu 0 épisode sur 27 dans le bon pack de la série de 1996, le
+# 3 décembre 2026. La lecture propre complète la sienne, sans jamais la contredire.
+
+# « S01E05 », « S01 E05 », « 1x05 » : saison et épisode.
+_LECTURE_SXE = re.compile(r"(?<![a-z0-9])s(\d{1,2})[\s._-]?e(\d{1,3})(?![0-9])", re.IGNORECASE)
+_LECTURE_X = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![a-z0-9])", re.IGNORECASE)
+# « Episode 05 », « Ep.05 », « E05 », « OAV 1 », « #3 » : un numéro absolu, dit comme tel.
+_LECTURE_MARQUE = re.compile(r"(?<![a-z0-9])(?:[eé]pisode|ep|e|ova|oav|#)[\s._-]*(\d{1,3})(?![0-9])", re.IGNORECASE)
+# Un nombre seul, de un à trois chiffres, version comprise (« 01v2 ») : ni année, ni résolution, ni « 5.1 »,
+# ni « x264 », ni « 10bit ».
+_LECTURE_NOMBRE = re.compile(r"(?<![a-z0-9.])(\d{1,3})(?:v\d)?(?![0-9a-z]|\.\d)", re.IGNORECASE)
+_LECTURE_CROCHETS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}")
+# « 01 of 13 » : le total n'est pas un numéro.
+_LECTURE_TOTAL = re.compile(r"(?<![a-z0-9])(?:of|sur)[\s._-]*\d{1,3}(?![0-9])", re.IGNORECASE)
+# Bandes-annonces, génériques, bonus : pas des épisodes.
+_LECTURE_BONUS = re.compile(
+    r"(?<![a-z])(?:trailers?|teasers?|previews?|promos?|extras?|bonus|featurettes?|interviews?|making[\s._-]?of|"
+    r"commentar(?:y|ies)|specials?|omake|menus?|creditless|nc[\s._-]?(?:op|ed)\d{0,2}|(?:op|ed|sp|pv|cm)\d{1,2})(?![a-z])",
+    re.IGNORECASE)
+# Images de disque, dossiers de DVD et de Blu-ray : Jellyfin ne les lit pas comme des épisodes.
+_LECTURE_DISQUE = re.compile(r"(?:^|/)(?:video_ts|bdmv)(?:/|$)|\.(?:iso|img)$", re.IGNORECASE)
+# L'article qui ouvre un titre d'épisode : TVDB écrit « The Handsome Swordsman of Legend: … », la
+# release « Handsome Swordsman of Legend … ».
+_LECTURE_ARTICLE = re.compile(r"^\s*(?:the|an?|les?|la|l['’])\s+", re.IGNORECASE)
+
+
+def _titre_suit(reste: str, titre: str | None) -> bool:
+    """Le titre exact de l'épisode ouvre `reste`, article et mots de scène compris ou non."""
+    cles = {_titre_cle(x) for x in (titre or "", _LECTURE_ARTICLE.sub("", titre or ""))}
+    debut = re.sub(r"^[\s._-]+", "", reste or "")
+    lus = {_titre_cle(x) for x in (debut, _LECTURE_ARTICLE.sub("", debut))}
+    lus |= {_TITRES_TETE_RE.sub("", x) for x in lus}
+    return any(len(k) >= _TITRES_LONGUEUR_MIN and x.startswith(k) for k in cles for x in lus)
+
+
+def _lecture_par_titre(nom: str, episodes: list[dict[str, Any]], autres: list[dict[str, Any]]) -> set[int]:
+    """
+    Une vidéo que Sonarr range sous une autre série du même nom : elle est de celle-ci si
+    le titre exact de son épisode, de même numéro, suit son « SxxEyy », et que celui de
+    l'épisode de l'autre série (`autres`, tels que Sonarr les lui donne) ne le suit pas.
+    """
+    base = os.path.splitext(os.path.basename(nom))[0]
+    m = _TITRES_EPISODE_RE.search(base)
+    if not m:
+        return set()
+    reste = base[m.end():]
+    e = next((x for x in episodes if (x.get("seasonNumber"), x.get("episodeNumber"))
+              == (int(m.group(1)), int(m.group(2)))), None)
+    if e is None or not _titre_suit(reste, e.get("title")) or any(_titre_suit(reste, a.get("title")) for a in autres):
+        return set()
+    return {e["id"]}
+
+
+def _lecture_nom(chemin: str) -> tuple[int | None, int] | None:
+    """
+    L'épisode que le nom d'une vidéo désigne, lu sans Sonarr : (saison, numéro) pour
+    « S01E05 » ou « 1x05 » ; (None, numéro absolu) pour « Episode 05 », « OAV 1 », ou un
+    nombre seul hors crochets (« [01] » compte). None si rien de sûr : deux numéros
+    différents, un bonus, une image de disque.
+    """
+    if _LECTURE_DISQUE.search(chemin) or _LECTURE_BONUS.search(chemin):
+        return None
+    base = _id_sans_resolution(os.path.splitext(os.path.basename(chemin))[0])
+    vus = {(int(s), int(e)) for s, e in _LECTURE_SXE.findall(base) + _LECTURE_X.findall(base)}
+    if vus:
+        return vus.pop() if len(vus) == 1 else None
+    marques = {int(n) for n in _LECTURE_MARQUE.findall(_LECTURE_CROCHETS.sub(" ", base))}
+    if marques:
+        return (None, marques.pop()) if len(marques) == 1 else None
+    seuls = {int(n) for n in re.findall(r"\[\s*(\d{1,3})\s*\]", base)}
+    seuls |= {int(n) for n in _LECTURE_NOMBRE.findall(_LECTURE_TOTAL.sub(" ", _LECTURE_CROCHETS.sub(" ", base)))}
+    return (None, seuls.pop()) if len(seuls) == 1 else None
+
+
+def _lecture_propre(noms: list[str], episodes: list[dict[str, Any]], saison: int, toutes: bool,
+                    tailles: dict[str, int]) -> dict[str, set[int]]:
+    """
+    Épisodes des vidéos dont Sonarr ne tire rien, d'après leur nom (_lecture_nom) ;
+    `episodes` est la série entière. Un numéro sans saison est un numéro absolu : celui
+    de l'épisode (absoluteEpisodeNumber), à défaut son rang dans la série, saisons dans
+    l'ordre. Il n'est sûr que si la série n'a qu'une saison, ou si les vidéos vont
+    exactement de 1 au nombre d'épisodes de la série : une saison 2 numérotée de 1 à 7
+    se lirait sinon comme la saison 1. Deux vidéos pour un même épisode (le pack de
+    Ninja Resurrection en a trois versions) : la plus grande seule.
+    """
+    serie = sorted((e for e in episodes if (e.get("seasonNumber") or 0) > 0),
+                   key=lambda e: (e["seasonNumber"], e["episodeNumber"]))
+    par_numero = {(e["seasonNumber"], e["episodeNumber"]): e for e in serie}
+    if any(e.get("absoluteEpisodeNumber") for e in serie):
+        par_absolu = {e["absoluteEpisodeNumber"]: e for e in serie if e.get("absoluteEpisodeNumber")}
+    else:
+        par_absolu = dict(enumerate(serie, 1))
+    lus = {nom: _lecture_nom(nom) for nom in noms}
+    absolus = {lu[1] for lu in lus.values() if lu and lu[0] is None}
+    sur = len({e["seasonNumber"] for e in serie}) == 1 or absolus == set(range(1, len(serie) + 1))
+    retenue: dict[int, str] = {}
+    for nom, lu in sorted(lus.items()):
+        if not lu:
+            continue
+        if lu[0] is not None:
+            e = par_numero.get(lu)
+        else:
+            e = par_absolu.get(lu[1]) if sur else None
+        if e is None or not (toutes or e["seasonNumber"] == saison):
+            continue
+        autre = retenue.get(e["id"])
+        if autre is None or tailles.get(nom, 0) > tailles.get(autre, 0):
+            retenue[e["id"]] = nom
+    par_fichier: dict[str, set[int]] = {nom: set() for nom in noms}
+    for eid, nom in retenue.items():
+        par_fichier[nom].add(eid)
     return par_fichier
 
 
@@ -5514,12 +5747,13 @@ def _release_ref(url: str, cle: str, titre: str, profil: dict[str, Any],
     }
 
 
-def _pack_queries(serie: dict[str, Any], saison: int) -> list[str]:
+def _pack_queries(serie: dict[str, Any], saison: int, nu: bool = False) -> list[str]:
     """
     Requêtes « Titre S01 » : titre de la série et titres alternatifs valables pour cette
     saison, deux au plus, sans accents comme les noms de releases. « Pokémon » cherche
     « Pokemon S04 », puis « Pokemon Johto League Champions S04 », et non le titre de
     scène d'une autre saison (« Pokemon Indigo League », celui de la saison 1).
+    `nu` : les titres seuls, sans « S01 », que les releases d'OAV n'ont pas (lecture propre).
     """
     titres = [serie.get("title") or ""] + [
         a.get("title") or "" for a in serie.get("alternateTitles") or []
@@ -5531,15 +5765,127 @@ def _pack_queries(serie: dict[str, Any], saison: int) -> list[str]:
         titre = re.sub(r"\(\d{4}\)", " ", titre)
         titre = re.sub(r"['’]", "", titre)
         titre = re.sub(r"[^\w]+", " ", titre).strip()
-        requete = f"{titre} S{saison:02d}"
+        requete = titre if nu else f"{titre} S{saison:02d}"
         if titre and requete.lower() not in {r.lower() for r in requetes}:
             requetes.append(requete)
     return requetes[:2]
 
 
+# ── Règle 4, lecture propre : une release que Sonarr ne lit pas ─────────────
+#
+# « Hakkenden: Legend of the Dog Warriors E13 of 13 [RUS, JAP] … [1990, DVDRip] »,
+# « [1998] Ninja Resurrection_魔界轉生 (魔界転生)_OVA » : Sonarr n'y voit pas la série,
+# ou pas la saison. La règle y lit elle-même un titre connu de la série, puis refait
+# le nom pour que Sonarr le relise : c'est sous ce nom que le torrent est ajouté, et
+# que Sonarr le suit jusqu'à l'import.
+
+# Ce qui peut précéder le titre d'une release : groupe, saison, année, langues
+# (« [Fansubber]  S01 [1998] [Dub-ES/EN/FR] Ninja Resurrection ~ Demonic Resurrection… »).
+_PACK_PREFIXE = re.compile(
+    r"\s*(?:\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|s\d{1,2}(?![a-z0-9])|(?:season|saison)[\s._]*\d{1,2}(?![0-9]))[\s._-]*",
+    re.IGNORECASE)
+# Les saisons qu'une release nomme : « S01 », « S01-S02 », « Season 2 ».
+_PACK_SAISONS = re.compile(r"(?<![a-z0-9])(?:s|season[\s._]*|saison[\s._]*)(\d{1,2})(?![0-9])", re.IGNORECASE)
+# La numérotation d'une release, que remplace le « S01 » de la saison voulue : « E13 of 13 », « E01-13 »,
+# « 01-13 », « S01 », « S01-S02 », « Season 1 ».
+_PACK_NUMEROTATION = re.compile(
+    r"(?<![a-z0-9])(?:s\d{1,2}(?:e\d{1,3})?(?:[\s._]*-[\s._]*s?\d{1,2}(?:e\d{1,3})?)?"
+    r"|(?:season|saison)[\s._]*\d{1,2}(?:[\s._]*-[\s._]*\d{1,2})?"
+    r"|(?:episodes?|eps?|e)[\s._]*\d{1,3}(?:[\s._]*[-~][\s._]*e?\d{1,3})?(?:[\s._]+(?:of|sur)[\s._]+\d{1,3})?"
+    r"|\d{1,3}[\s._]*[-~][\s._]*\d{1,3}(?:[\s._]+(?:of|sur)[\s._]+\d{1,3})?)(?![a-z0-9])",
+    re.IGNORECASE)
+_MOT_RE = re.compile(r"[^\W_]+")
+
+
+def _pack_video(r: dict[str, Any]) -> bool:
+    """Une release que Prowlarr range en films ou en séries : ni musique (la bande originale d'un OAV), ni livres."""
+    return any(2000 <= (c.get("id") or 0) < 3000 or 5000 <= (c.get("id") or 0) < 6000
+               for c in r.get("categories") or [])
+
+
+def _pack_identite(nom: str, titres: list[str], annee: int | None) -> tuple[str, str, list[str]] | None:
+    """
+    Le titre connu de la série lu dans le nom d'une release (_id_titre_reconnu), le nom à
+    partir de ce qui précède le titre, et ce qui en a été ôté. La numérotation peut
+    précéder le titre (« [Fansubber]  S01 [1998] [Dub-ES/EN/FR] Ninja Resurrection… ») :
+    groupe, saison, année et langues de tête sont alors mis de côté, et l'année qu'ils
+    portent doit être celle de la série à un an près.
+    """
+    lu = _id_titre_reconnu(nom, titres, annee)
+    if lu:
+        return lu, nom, []
+    reste, prefixe = nom or "", []
+    while (m := _PACK_PREFIXE.match(reste)) and m.end():
+        prefixe.append(m.group().strip(" ._-"))
+        reste = reste[m.end():]
+    if not prefixe or not reste:
+        return None
+    annees = [a for p in prefixe for a in _id_annees(p)]
+    if annees and annee and not any(abs(a - annee) <= 1 for a in annees):
+        return None
+    lu = _id_titre_reconnu(f"{reste} {annees[0]}" if annees else reste, titres, annee)
+    return (lu, reste, prefixe) if lu else None
+
+
+def _pack_noms_refaits(nom: str, titre_serie: str, saison: int, titre_lu: str, prefixe: list[str]) -> list[str]:
+    """
+    Les noms à essayer pour une release que Sonarr ne lit pas : le titre de la série dans
+    Sonarr, la saison voulue (« S01 »), puis tout ce qui suit le titre lu, sa numérotation
+    en moins ; à la fin, les mentions qui précédaient le titre (« [Dub-ES/EN/FR] ») ; le
+    groupe en tête (« [Kuraze] »), puis sans lui. Sonarr doit encore les relire comme la
+    saison complète de la série (_pack_nom_lu).
+    """
+    s = unicodedata.normalize("NFC", nom or "")
+    jetons = _id_jetons(_id_sans_resolution(s))
+    mots = [m for m, _ in jetons]
+    debut = fin = None
+    for cherches in _id_cherches(titre_lu):
+        lu = _id_lecture(cherches, mots)
+        if lu:
+            debut = jetons[lu[0][0]][1]
+            fin = _MOT_RE.match(s, jetons[lu[0][-1]][1]).end()
+            break
+    if fin is None:
+        return []
+    reste = re.sub(r"^[\s._~:/-]+", "", _PACK_NUMEROTATION.sub(" ", s[fin:]))
+    mentions = [p for p in prefixe[1:] if p[:1] in "[({" and not _PACK_NUMEROTATION.search(p) and not _id_annees(p)]
+    tete = prefixe[0] if prefixe else (m.group(1) if (m := re.match(r"\s*(\[[^\]]+\])", s)) and m.end() <= debut else "")
+    groupe = tete if tete[:1] == "[" and not _PACK_NUMEROTATION.search(tete) and not _id_annees(tete) else ""
+    titre = re.sub(r"[:/\\]", " ", re.sub(r"\((\d{4})\)", r"\1", titre_serie or ""))
+    base = re.sub(r"\s+", " ", f"{titre} S{saison:02d} {reste} {' '.join(mentions)}").strip()
+    return list(dict.fromkeys(x for x in (f"{groupe} {base}" if groupe else "", base) if x))
+
+
+def _pack_nom_lu(url: str, cle: str, serie: dict[str, Any], saison: int, titre: str, ctx: dict[str, Any],
+                 toutes: bool) -> tuple[str, dict[str, Any]] | None:
+    """
+    Lecture propre d'une release que Sonarr ne range pas sous la saison : un titre connu de
+    la série dans son nom (_pack_identite), pas d'épisode seul (« S01E05 »), pas d'autre
+    saison nommée que celle-ci (d'autres avec elle si `toutes`). Rend le nom refait et sa
+    lecture par Sonarr, qui doit y voir la saison complète de la série ; None sinon.
+    """
+    ident = _pack_identite(titre, _id_titres("sonarr", serie, ctx), serie.get("year") or None)
+    if not ident or _LECTURE_SXE.search(titre):
+        return None
+    lu, nom, prefixe = ident
+    saisons = {int(n) for n in _PACK_SAISONS.findall(titre)}
+    if saisons and (saison not in saisons or (len(saisons) > 1 and not toutes)):
+        return None
+    for refait in _pack_noms_refaits(nom, serie.get("title") or "", saison, lu, prefixe):
+        p = _arr_request("GET", url, cle, "parse", params={"title": refait}) or {}
+        info = p.get("parsedEpisodeInfo") or {}
+        if ((p.get("series") or {}).get("id") == serie.get("id") and info.get("seasonNumber") == saison
+                and info.get("fullSeason") and not (info.get("isPartialSeason") or info.get("isMultiSeason")
+                                                    or info.get("isSeasonExtra") or info.get("special"))):
+            return refait, p
+    return None
+
+
 def _pack_candidate(
     url: str, cle: str, serie: dict[str, Any], saison: int, episodes: list[dict[str, Any]],
-    a_couvrir: set[int], ref: dict[str, Any], profil: dict[str, Any], exclus: set[str],
+    a_couvrir: set[int], ref: dict[str, Any], profil: dict[str, Any], exclus: set[str], *,
+    propre: bool = False, toutes: bool = False, ctx: dict[str, Any] | None = None,
+    recherches: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """
     Cherche dans Prowlarr un pack de la saison qui apporte tous les épisodes à
@@ -5567,16 +5913,51 @@ def _pack_candidate(
 
     Les mieux notés d'abord ; seuls leurs .torrent sont lus, la liste des
     fichiers faisant foi. Retourne (candidat, motifs d'écart).
+
+    En lecture propre (`propre`), une release que Sonarr ne range ni sous une autre série
+    ni sous la saison voulue peut encore servir : rangée par Prowlarr en films ou en
+    séries, avec un titre connu de la série, sous un nom refait que Sonarr relit comme la
+    saison complète (_pack_nom_lu). Le candidat porte ce nom (`nom`), que prendra le
+    torrent. Sans source dans son nom, sa qualité est inconnue de Sonarr : il ne fait
+    alors que combler, comme un pack d'une autre langue. Si les requêtes « Titre S01 »
+    ne donnent rien, les titres seuls sont cherchés. `toutes` : le pack peut aussi
+    couvrir d'autres saisons, et `episodes` est la série entière. `recherches` garde
+    les résultats de chaque requête d'un appel à l'autre.
     """
     if not (PROWLARR_URL and PROWLARR_API_KEY):
         return None, ["Prowlarr non configuré"]
-    resultats: list[dict[str, Any]] = []
-    for requete in _pack_queries(serie, saison):
-        resultats += _prowlarr_search(requete)
-    # Déjà dans qBittorrent, partiel compris : rien à ajouter.
-    with qbit_session() as s:
-        deja = exclus | {t["hash"].lower() for t in qbit_get_torrents(s)}
+    recherches = {} if recherches is None else recherches
+    lots = [_pack_queries(serie, saison)] + ([_pack_queries(serie, saison, nu=True)] if propre else [])
+    deja: set[str] | None = None
+    vus: set[tuple[str, Any]] = set()
+    lectures: dict[Any, Any] = {}
+    ecartes: list[str] = []
+    for n, requetes in enumerate(lots):
+        resultats: list[dict[str, Any]] = []
+        for requete in requetes:
+            if requete not in recherches:
+                recherches[requete] = _prowlarr_search(requete)
+            resultats += recherches[requete]
+        if deja is None:
+            # Déjà dans qBittorrent, partiel compris : rien à ajouter.
+            with qbit_session() as s:
+                deja = exclus | {t["hash"].lower() for t in qbit_get_torrents(s)}
+        cand, motifs = _pack_choice(url, cle, serie, saison, episodes, a_couvrir, ref, profil, resultats, deja, vus,
+                                    propre=propre, toutes=toutes, ctx={} if ctx is None else ctx,
+                                    lectures=lectures, titres_seuls=n > 0)
+        ecartes += motifs
+        if cand is not None:
+            return cand, ecartes
+    return None, ecartes
 
+
+def _pack_choice(
+    url: str, cle: str, serie: dict[str, Any], saison: int, episodes: list[dict[str, Any]],
+    a_couvrir: set[int], ref: dict[str, Any], profil: dict[str, Any], resultats: list[dict[str, Any]],
+    deja: set[str], vus: set[tuple[str, Any]], *, propre: bool, toutes: bool, ctx: dict[str, Any],
+    lectures: dict[Any, Any], titres_seuls: bool,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Le choix de _pack_candidate parmi les résultats d'un lot de requêtes."""
     seuil = min(ref["score"], profil.get("seuil_fr", IMPORT_ASSIST_PACK_MIN_SCORE))
     # Pour combler des trous, une autre langue suffit, tant que Sonarr l'accepterait.
     plancher = min(seuil, profil["score_min"])
@@ -5587,8 +5968,7 @@ def _pack_candidate(
         # version Netflix) : ses propres titres pour la série sont admis aussi. Un titre
         # qu'il connaît, comme « Monster The Lizzie Borden Story », reste seul juge.
         titres_admis |= _series_titles(url, cle, serie, saison, [])
-    candidats: list[tuple[int, int, int, dict[str, Any]]] = []
-    vus: set[tuple[str, Any]] = set()
+    candidats: list[tuple[int, int, int, dict[str, Any], str, bool]] = []
     autres_titres: set[str] = set()
     multi: dict[Any, list[int]] | None = None  # lus au premier titre MULTi
     for r in resultats:
@@ -5608,37 +5988,50 @@ def _pack_candidate(
             continue  # Prowlarr connaît le nombre de fichiers : trop peu
         p = _arr_request("GET", url, cle, "parse", params={"title": titre}) or {}
         info = p.get("parsedEpisodeInfo") or {}
+        nom = ""
         if ((p.get("series") or {}).get("id") != serie.get("id") or info.get("seasonNumber") != saison
                 or not info.get("fullSeason") or info.get("isPartialSeason") or info.get("isMultiSeason")
                 or info.get("isSeasonExtra") or info.get("special")):
-            continue
+            # Lecture propre : Sonarr ne la range pas sous la saison, mais pas non plus sous une autre série.
+            if not propre or (p.get("series") or {}).get("id") not in (None, serie.get("id")) or not _pack_video(r):
+                continue
+            lu = _pack_nom_lu(url, cle, serie, saison, titre, ctx, toutes)
+            if lu is None:
+                continue
+            nom, p = lu
+            info = p.get("parsedEpisodeInfo") or {}
         titre_serie = info.get("seriesTitle") or ""
         if titres_admis and _series_title_key(titre_serie) not in titres_admis:
             autres_titres.add(titre_serie)
             continue
-        if multi is None and _MULTI_ARR.search(titre):
+        lu_sous = nom or titre
+        if multi is None and _MULTI_ARR.search(lu_sous):
             multi = _indexers_multi(url, cle)["prowlarr"]
-        p = _in_context("sonarr", p, titre, profil, (multi or {}).get(r.get("indexerId")) or [], r.get("size") or 0)
+        p = _in_context("sonarr", p, lu_sous, profil, (multi or {}).get(r.get("indexerId")) or [], r.get("size") or 0)
         qid = ((info.get("quality") or {}).get("quality") or {}).get("id")
         score, rang = _score_hors_pack(p, profil), profil["rangs"].get(qid, -1)
         bonus_multi = sum((profil.get("bonus_multi") or {}).get(f.get("id"), 0) for f in p.get("customFormats") or [])
         if bonus_multi and not any(lang.get("id") == _LANGUE_FRENCH for lang in p.get("languages") or []):
             score -= bonus_multi
-        if qid not in profil["autorisees"] or rang < ref["rang"] or score < plancher:
+        # Un nom refait sans source (« Ninja Resurrection S01 … OVA ») : qualité inconnue de Sonarr.
+        inconnue = bool(nom) and not qid
+        if (qid not in profil["autorisees"] and not inconnue) or rang < ref["rang"] or score < plancher:
             continue
-        candidats.append((score, rang, r.get("seeders") or 0, r))
+        candidats.append((score, rang, r.get("seeders") or 0, r, nom, inconnue))
     ecartes: list[str] = []
     if autres_titres:
         ecartes.append("sous un autre titre : " + ", ".join(sorted(autres_titres)[:3]))
     if not candidats:
-        return None, ["aucun pack de la saison à la hauteur dans Prowlarr"] + ecartes
+        quoi = "aucune release du titre seul" if titres_seuls else "aucun pack de la saison"
+        return None, [f"{quoi} à la hauteur dans Prowlarr"] + ecartes
 
     candidats.sort(key=lambda c: (-c[0], -c[1], -c[2]))
-    # Les packs au seuil d'abord ; à défaut, ceux d'une autre langue, qui ne
-    # serviront qu'à combler les trous. Chaque groupe a son lot de .torrent à lire.
-    for vo, groupe in ((False, [c for c in candidats if c[0] >= seuil]),
-                       (True, [c for c in candidats if c[0] < seuil])):
-        for score, _, seeders, r in groupe[:_PACK_MAX_TORRENTS]:
+    # Les packs au seuil d'abord ; à défaut, ceux d'une autre langue ou d'une qualité
+    # inconnue, qui ne serviront qu'à combler les trous. Chaque groupe a son lot de
+    # .torrent à lire.
+    for vo, groupe in ((False, [c for c in candidats if c[0] >= seuil and not c[5]]),
+                       (True, [c for c in candidats if c[0] < seuil or c[5]])):
+        for score, _, seeders, r, nom, inconnue in groupe[:_PACK_MAX_TORRENTS]:
             titre = r.get("title") or ""
             try:
                 contenu = _fetch_torrent(r["downloadUrl"])
@@ -5653,11 +6046,13 @@ def _pack_candidate(
             if len(noms) > _PACK_MAX_FILES:
                 ecartes.append(f"{titre} : {len(noms)} vidéos, trop pour être analysées")
                 continue
-            par_fichier = _pack_file_episodes(url, cle, serie["id"], saison, episodes, noms)
+            par_fichier = _pack_file_episodes(url, cle, serie["id"], saison, episodes, noms, propre=propre,
+                                              toutes=toutes, cache=lectures, tailles=dict(meta["files"]))
             couverts = set().union(*par_fichier.values()) & a_couvrir
             if couverts == a_couvrir:
                 return {"title": titre, "indexer": r.get("indexer") or "?", "seeders": seeders, "score": score,
-                        "hash": meta["hash"], "torrent": contenu, "vo": vo, "par_fichier": par_fichier}, ecartes
+                        "hash": meta["hash"], "torrent": contenu, "vo": vo, "par_fichier": par_fichier,
+                        "nom": nom, "inconnue": inconnue}, ecartes
             ecartes.append(f"{titre} : {len(couverts)}/{len(a_couvrir)} épisodes")
     return None, ecartes
 
@@ -5807,7 +6202,8 @@ def _qbit_add(cand: dict[str, Any], categorie: str, ref: dict[str, Any], seuleme
     """
     Ajoute le pack complet dans la catégorie de téléchargement du client Sonarr,
     rangé comme le torrent qu'il remplace. Il porte le titre de sa release : Sonarr,
-    qui ne l'a pas pris lui-même, le reconnaît par ce titre. Vérifie qu'il est là.
+    qui ne l'a pas pris lui-même, le reconnaît par ce titre. Une release que Sonarr ne
+    lit pas porte le nom refait par la lecture propre (`nom`). Vérifie qu'il est là.
 
     `seulement` : chemins (dans le .torrent) des seuls fichiers à télécharger. Le
     pack est alors ajouté à l'arrêt, les autres fichiers passent en « ne pas
@@ -5816,7 +6212,7 @@ def _qbit_add(cand: dict[str, Any], categorie: str, ref: dict[str, Any], seuleme
     if not categorie:
         raise RuntimeError("catégorie de téléchargement inconnue")
     arret = "true" if seulement is not None else "false"
-    data = {"category": categorie, "rename": cand["title"], "tags": "cleanup-linker",
+    data = {"category": categorie, "rename": cand.get("nom") or cand["title"], "tags": "cleanup-linker",
             "stopped": arret, "paused": arret}
     if ref.get("auto_tmm"):
         data["autoTMM"] = "true"
@@ -5967,12 +6363,19 @@ def _assist_trash(t: dict[str, Any], arreter: bool = True) -> bool:
 
 def _pack_register(serie_id: int, saison: int, ancien: str, cand: dict[str, Any],
                    etape: str, episodes: set[int]) -> None:
+    """
+    Note un pack ajouté par la règle 4. `files` garde la lecture de chacune de ses vidéos
+    (chemin dans le .torrent → épisodes) : Sonarr ne numérote pas celles qu'il ne sait
+    pas lire, _pack_finish les importe alors d'après elle.
+    """
+    fichiers = {nom: sorted(eps) for nom, eps in (cand.get("par_fichier") or {}).items() if eps}
     with _db_lock:
         with get_db() as conn:
             conn.execute(
-                "INSERT INTO pack_replace (series_id, season, old_hash, new_hash, new_title, stage, episodes) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (serie_id, saison, ancien, cand["hash"], cand["title"], etape, json.dumps(sorted(episodes))),
+                "INSERT INTO pack_replace (series_id, season, old_hash, new_hash, new_title, stage, episodes, files) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (serie_id, saison, ancien, cand["hash"], cand["title"], etape, json.dumps(sorted(episodes)),
+                 json.dumps(fichiers)),
             )
 
 
@@ -6055,13 +6458,27 @@ def _dead_waiting(dl: str, torrents: dict[str, dict[str, Any]], maintenant: floa
     return any(_assist_recent(dl, ("dead-wait",), simulation, _TROUS_REPRISE) for simulation in (False, True))
 
 
-def _holes_pending(serie_id: int, saison: int, torrents: dict[str, dict[str, Any]]) -> bool:
-    """Un pack ajouté pour cette saison est-il encore en route dans qBittorrent ?"""
+def _holes_pending(serie_id: int, saison: int, torrents: dict[str, dict[str, Any]],
+                   trous: set[int] | None = None) -> bool:
+    """
+    Un pack ajouté pour cette saison, ou qui en apporte des trous (pack de plusieurs
+    saisons, lecture propre), est-il encore en route dans qBittorrent ?
+    """
     with _db_lock:
         with get_db() as conn:
-            rows = conn.execute("SELECT new_hash FROM pack_replace WHERE series_id = ? AND season = ? AND at > ?",
-                                (serie_id, saison, int(time.time()) - _PACK_ATTEMPTS_WINDOW)).fetchall()
-    return any((t.get("progress") or 0) < 1 for r in rows for t in [torrents.get(r["new_hash"])] if t is not None)
+            rows = conn.execute("SELECT new_hash, season, episodes FROM pack_replace WHERE series_id = ? AND at > ?",
+                                (serie_id, int(time.time()) - _PACK_ATTEMPTS_WINDOW)).fetchall()
+    for r in rows:
+        t = torrents.get(r["new_hash"])
+        if t is None or (t.get("progress") or 0) >= 1:
+            continue
+        if r["season"] == saison or (trous and trous & set(json.loads(r["episodes"] or "[]"))):
+            return True
+    return False
+
+
+# Verdicts après lesquels une saison n'est réexaminée qu'au bout de _TROUS_REPRISE.
+_TROUS_VERDICTS = ("pack-hole-fill", "pack-hole-none", "pack-hole-skip", "pack-hole-disk")
 
 
 def run_season_holes(ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
@@ -6113,6 +6530,9 @@ def run_season_holes(ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
             ecartees = (ctx.get("ecartees") or {}).get(serie_id) or set()
             saisons = sorted({s["seasonNumber"] for s in serie.get("seasons") or []
                               if s.get("monitored") and (s.get("seasonNumber") or 0) > 0} - ecartees)
+            # Les trous de chaque saison d'abord : une vidéo déjà sur le disque, ou un pack de
+            # plusieurs saisons, comble aussi ceux des autres (lecture propre).
+            trous_par_saison: dict[int, set[int]] = {}
             for saison in saisons:
                 if maintenant - depuis.get(saison, depuis[None]) < _TROUS_ATTENTE_DEMANDE:
                     continue
@@ -6120,12 +6540,16 @@ def run_season_holes(ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
                 voulus = _episodes_wanted(de_la_saison)
                 trous = {e["id"] for e in de_la_saison if e["id"] in voulus
                          and e["id"] not in en_file and (e.get("airDateUtc") or "9999") <= diffuse_avant}
+                if trous:
+                    trous_par_saison[saison] = trous
+            en_route = {s for s, t in trous_par_saison.items() if _holes_pending(serie_id, s, ctx["torrents"], t)}
+            pris: set[int] = set()  # trous comblés pendant ce passage, depuis le disque ou par un pack
+            for saison, trous in trous_par_saison.items():
+                trous = trous - pris
                 cle_journal = f"trous-{serie_id}-s{saison}"
-                if (not trous
-                        or _assist_recent(cle_journal, ("pack-hole-fill", "pack-hole-none", "pack-hole-skip"),
-                                          dry, _TROUS_REPRISE)
-                        or _assist_seen(cle_journal, "pack-hole-error", dry)
-                        or _holes_pending(serie_id, saison, ctx["torrents"])):
+                if (not trous or saison in en_route
+                        or _assist_recent(cle_journal, _TROUS_VERDICTS, dry, _TROUS_REPRISE)
+                        or _assist_seen(cle_journal, "pack-hole-error", dry)):
                     continue
                 if cherchees >= _TROUS_MAX_PAR_PASSAGE:
                     attente += 1
@@ -6134,8 +6558,13 @@ def run_season_holes(ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
                 if clients is None:
                     clients = _arr_request("GET", url, cle, "downloadclient") or []
                 titre = f"{serie.get('title') or tvdb} S{saison:02d}"
+                autres = set().union(*(t for s, t in trous_par_saison.items()
+                                       if s != saison and s not in en_route)) - pris
                 try:
-                    verdicts.append(_fill_season_holes(url, cle, serie, saison, de_la_saison, trous, file, clients, dry))
+                    verdict = _fill_season_holes(url, cle, serie, saison, episodes, trous, file, clients, dry,
+                                                 ctx, autres)
+                    pris |= set(verdict.get("episodes") or [])
+                    verdicts.append(verdict)
                 except Exception as e:
                     log.error("  ⚠ [%s] [sonarr] %s : saison trouée en erreur (%s)", _regle(4), titre, e)
                     _assist_record(cle_journal, "sonarr", titre, "pack-hole-error", str(e), dry, 4)
@@ -6151,34 +6580,75 @@ def run_season_holes(ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
 
 def _fill_season_holes(url: str, cle: str, serie: dict[str, Any], saison: int, episodes: list[dict[str, Any]],
                        trous: set[int], file: list[dict[str, Any]], clients: list[dict[str, Any]],
-                       dry: bool) -> dict[str, Any]:
+                       dry: bool, ctx: dict[str, Any] | None = None, autres: set[int] | None = None) -> dict[str, Any]:
     """
     Comble les trous d'une saison par un pack trouvé dans Prowlarr : seuls les
     fichiers des trous sont téléchargés, dans la catégorie du client de la série.
     Le pack est noté comme un comblement en VO de la règle 4, qui le suit jusqu'à
-    l'import puis cherche ces épisodes en français.
+    l'import puis cherche ces épisodes en français. `episodes` : toute la série.
+
+    Lecture propre (IMPORT_ASSIST_LECTURE_DRY_RUN) : le disque d'abord
+    (_holes_on_disk), puis une recherche qui admet un pack que Sonarr ne sait pas
+    lire, ou de plusieurs saisons ; il comble alors aussi `autres`, les trous des
+    autres saisons. En simulation, la recherche habituelle décide seule, et ce que la
+    lecture propre aurait fait de plus est journalisé à part, en simulation. Le
+    verdict rend les épisodes comblés (`episodes`).
     """
+    ctx = {} if ctx is None else ctx
+    autres = set(autres or ())
+    lecture = not IMPORT_ASSIST_LECTURE_DRY_RUN
     serie_id = serie["id"]
     cle_journal = f"trous-{serie_id}-s{saison}"
     titre = f"{serie.get('title')} S{saison:02d}"
-    verdict: dict[str, Any] = {"arr": "sonarr", "download_id": cle_journal, "title": titre, "stage": "trous"}
+    verdict: dict[str, Any] = {"arr": "sonarr", "download_id": cle_journal, "title": titre, "stage": "trous",
+                               "episodes": []}
 
-    def fin(decision: str, details: str, signe: str = "⏭") -> dict[str, Any]:
+    def fin(decision: str, details: str, signe: str = "⏭", simulation: bool | None = None) -> dict[str, Any]:
+        simulation = dry if simulation is None else simulation
         verdict.update(decision=decision, reason=details)
-        _assist_record(cle_journal, "sonarr", titre, decision, details, dry, 4)
-        _assist_log(4, signe, "sonarr", titre, details, dry)
+        _assist_record(cle_journal, "sonarr", titre, decision, details, simulation, 4)
+        _assist_log(4, signe, "sonarr", titre, details, simulation)
         return verdict
 
     resume = (f"{len(trous)} épisode(s) diffusé(s) depuis plus de {_TROUS_ATTENTE_DIFFUSION // 3600} h, "
               "sans fichier ni téléchargement")
+    de_la_saison = [e for e in episodes if e.get("seasonNumber") == saison]
+
+    # Le disque d'abord : un épisode déjà là n'a pas à être téléchargé.
+    try:
+        disque = _holes_on_disk(url, cle, serie, saison, episodes, trous | autres, file, ctx)
+    except Exception as e:
+        disque = []
+        log.error("  ⚠ [%s] [sonarr] %s : lecture du disque impossible (%s)", _regle(4), titre, e)
+    if disque:
+        sur_disque = set().union(*(set(x["entree"]["episodeIds"]) for x in disque))
+        sources = sorted({x["torrent"] for x in disque})
+        details = (f"{resume} → {len(sur_disque & trous)} comblé(s) depuis le disque, sans téléchargement"
+                   + (f", et {len(sur_disque - trous)} d'autres saisons" if sur_disque - trous else "")
+                   + f" : {len(disque)} vidéo(s) de « {sources[0]} »"
+                   + (f" et de {len(sources) - 1} autre(s) torrent(s)" if len(sources) > 1 else "")
+                   + ", importée(s) en lien dur")
+        simulation = dry or not lecture
+        if not simulation:
+            # « copy » : lien dur, le torrent continue de seeder. Sans downloadId : aucun suivi de téléchargement.
+            _arr_request("POST", url, cle, "command", json={"name": "ManualImport", "importMode": "copy",
+                                                             "files": [x["entree"] for x in disque]})
+        fin("pack-hole-disk", details, "✓", simulation)
+        if lecture:
+            verdict["episodes"] = sorted(sur_disque)
+            trous, autres = trous - sur_disque, autres - sur_disque
+            if not trous:
+                return verdict
+            resume = f"{resume}, dont {len(trous)} encore sans fichier après le disque"
+
     if _pack_attempts(serie_id, saison) >= _PACK_MAX_ATTEMPTS:
         return fin("pack-hole-skip", f"{resume}, limite de remplacements atteinte pour cette saison : à voir à la main", "⚠")
     client = _series_client(clients, serie)
     categorie = _client_field(clients, client, ("tvCategory",)) if client else ""
     if not categorie:
         return fin("pack-hole-skip", f"{resume}, aucun client qBittorrent de Sonarr ne prend cette série", "⚠")
-    de_la_saison = {e["id"] for e in episodes}
-    releases = [q.get("title") or "" for q in file if q.get("episodeId") in de_la_saison]
+    ids_saison = {e["id"] for e in de_la_saison}
+    releases = [q.get("title") or "" for q in file if q.get("episodeId") in ids_saison]
     releases += [f.get("sceneName") or "" for f in _arr_request("GET", url, cle, "episodefile",
                                                                   params={"seriesId": serie_id}) or []
                  if f.get("seasonNumber") == saison]
@@ -6187,19 +6657,154 @@ def _fill_season_holes(url: str, cle: str, serie: dict[str, Any], saison: int, e
     profil = _quality_profile(url, cle, serie.get("qualityProfileId"))
     ref = {"series_title": "", "series_titles": _series_titles(url, cle, serie, saison, [r for r in releases if r]),
            "season": saison, "season_pack": True, "score": profil["seuil_fr"], "rang": -1}
+    recherches: dict[str, list[dict[str, Any]]] = {}  # une requête n'est faite qu'une fois
     with _pack_slots:
-        cand, ecartes = _pack_candidate(url, cle, serie, saison, episodes, trous, ref, profil, set())
+        cand, ecartes = _pack_candidate(url, cle, serie, saison, episodes if lecture else de_la_saison, trous, ref,
+                                        profil, set(), propre=lecture, toutes=lecture, ctx=ctx, recherches=recherches)
+    if cand is None and not lecture:
+        # Lecture propre en simulation : ce qu'elle aurait pris, journalisé à part.
+        try:
+            with _pack_slots:
+                ombre, _ = _pack_candidate(url, cle, serie, saison, episodes, trous, ref, profil, set(),
+                                           propre=True, toutes=True, ctx=ctx, recherches=recherches)
+        except Exception as e:
+            ombre = None
+            log.error("  ⚠ [%s] [sonarr] %s : lecture propre en erreur (%s)", _regle(4), titre, e)
+        if ombre is not None:
+            couverts = set().union(*ombre["par_fichier"].values()) & (trous | autres)
+            details = "lecture propre : " + _holes_fill_details(resume, ombre, trous, couverts,
+                                                                _pack_files_for(ombre, trous | autres), categorie)
+            _assist_record(cle_journal, "sonarr", titre, "pack-hole-fill", details, True, 4)
+            _assist_log(4, "✓", "sonarr", titre, details, True)
     if cand is None:
         return fin("pack-hole-none", f"{resume}, aucun pack de la saison ne les apporte{_ecarts(ecartes)}")
-    seulement = _pack_files_for(cand, trous)
+    couverts = set().union(*cand["par_fichier"].values()) & (trous | autres)
+    seulement = _pack_files_for(cand, trous | autres)
+    details = _holes_fill_details(resume, cand, trous, couverts, seulement, categorie)
+    verdict["vo"] = cand["title"]
+    verdict["episodes"] = sorted(set(verdict["episodes"]) | couverts)
+    if not dry:
+        _qbit_add(cand, categorie, {"auto_tmm": True}, seulement=seulement)
+        _pack_register(serie_id, saison, cle_journal, cand, "vo", couverts)
+    return fin("pack-hole-fill", details, "✓")
+
+
+def _holes_fill_details(resume: str, cand: dict[str, Any], trous: set[int], couverts: set[int],
+                        seulement: list[str], categorie: str) -> str:
+    """Le compte rendu d'un pack pris pour des trous."""
     details = (f"{resume} → pris {'en VO ' if cand['vo'] else ''}dans {cand['title']} ({cand['indexer']}, "
                f"{cand['seeders']} sources, score {cand['score']}) : {len(seulement)} fichier(s) téléchargé(s) "
                f"sur {len(cand['par_fichier'])}, dans {categorie}")
-    verdict["vo"] = cand["title"]
-    if not dry:
-        _qbit_add(cand, categorie, {"auto_tmm": True}, seulement=seulement)
-        _pack_register(serie_id, saison, cle_journal, cand, "vo", trous)
-    return fin("pack-hole-fill", details, "✓")
+    if couverts - trous:
+        details += f", avec {len(couverts - trous)} trou(s) d'autres saisons"
+    if cand.get("inconnue"):
+        details += ", qualité inconnue de Sonarr"
+    if cand.get("nom"):
+        details += f" ; Sonarr ne lit pas la release : le torrent prend le nom « {cand['nom']} »"
+    return details
+
+
+def _holes_on_disk(url: str, cle: str, serie: dict[str, Any], saison: int, episodes: list[dict[str, Any]],
+                   trous: set[int], file: list[dict[str, Any]], ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    Saisons trouées, lecture propre : les trous que des vidéos déjà sur le disque
+    comblent. Blood Reign, le 3 décembre 2026 : les deux épisodes de l'OAV, demandé en
+    série et en film, étaient dans le torrent du film, et la série restait vide.
+
+    Un torrent hors corbeille et hors de la file de Sonarr, dont le nom porte un titre
+    connu de la série (_pack_identite) ; ses vidéos entières (cochées, téléchargées,
+    présentes), lues comme celles d'un pack (_pack_file_episodes, lecture propre, toutes
+    saisons). Une vidéo n'est prise que si tous ses épisodes sont des trous, et pas si
+    elle a déjà un lien sous une autre série (_range_ailleurs). Pour un même épisode, la
+    plus grande. Rend, par vidéo, son entrée d'import manuel et le nom de son torrent.
+
+    Un torrent que Sonarr suit encore, pour cette série ou une autre, lui reste : une
+    autre série du même nom ne l'a pas encore rangé, et _range_ailleurs ne le verrait
+    pas. Celui d'un film, même dans la file de Radarr, peut servir : un OAV demandé en
+    film et en série est gardé deux fois (Blood Reign).
+    """
+    suivis = {(q.get("downloadId") or "").lower() for q in file}
+    restants = [t for h, t in (ctx.get("torrents") or {}).items()
+                if h not in suivis and t.get("category") != TARGET_CAT and (t.get("progress") or 0) > 0]
+    if not restants:
+        return []
+    titres = _id_titres("sonarr", serie, ctx)
+    annee = serie.get("year") or None
+    torrents = [t for t in restants if _pack_identite(t.get("name") or "", titres, annee)]
+    if not torrents:
+        return []
+    if "file_sonarr" not in ctx:
+        ctx["file_sonarr"] = {(q.get("downloadId") or "").lower() for q in _queue_pages(url, cle) if q.get("downloadId")}
+    torrents = [t for t in torrents if (t.get("hash") or "").lower() not in ctx["file_sonarr"]]
+    if not torrents:
+        return []
+    lectures: dict[Any, Any] = {}
+    videos: list[tuple[int, str, set[int], dict[str, Any]]] = []
+    with qbit_session() as s:
+        for t in torrents:
+            r = s.get(f"{QBIT_URL}/api/v2/torrents/files", params={"hash": t["hash"]}, timeout=30)
+            r.raise_for_status()
+            racine = (t.get("save_path") or "").rstrip("/")
+            entiers = {f.get("name") or "": f.get("size") or 0 for f in r.json() or []
+                       if (f.get("priority") or 0) > 0 and (f.get("progress") or 0) >= 1}
+            noms = [n for n in _video_names(list(entiers.items())) if os.path.isfile(os.path.join(racine, n))]
+            if not noms or len(noms) > _PACK_MAX_FILES:
+                continue
+            par_fichier = _pack_file_episodes(url, cle, serie["id"], saison, episodes, noms, propre=True,
+                                              toutes=True, cache=lectures, tailles=entiers)
+            videos += [(entiers.get(nom, 0), os.path.join(racine, nom), eps, t)
+                       for nom, eps in par_fichier.items() if eps and eps <= trous]
+    pris: set[int] = set()
+    sortie: list[dict[str, Any]] = []
+    for _, chemin, eps, t in sorted(videos, key=lambda v: (-v[0], v[1])):
+        if eps & pris or _range_ailleurs(url, cle, chemin, serie, ctx):
+            continue
+        pris |= eps
+        sortie.append({"torrent": t.get("name") or t["hash"],
+                       "entree": _disk_entry(url, cle, serie, chemin, eps, episodes, lectures, t)})
+    return sortie
+
+
+def _range_ailleurs(url: str, cle: str, chemin: str, serie: dict[str, Any], ctx: dict[str, Any]) -> bool:
+    """
+    Cette vidéo a-t-elle déjà un lien dans le dossier d'une autre série de Sonarr,
+    d'après l'index des liens ? Oui aussi, par prudence, si elle est illisible.
+    """
+    try:
+        inode = os.stat(chemin).st_ino
+    except OSError:
+        return True
+    if "dossiers_series" not in ctx:
+        ctx["dossiers_series"] = {x["id"]: (x.get("path") or "").rstrip("/")
+                                  for x in _arr_request("GET", url, cle, "series") or [] if x.get("path")}
+    autres = [d for sid, d in ctx["dossiers_series"].items() if sid != serie["id"] and d]
+    with _db_lock:
+        with get_db() as conn:
+            chemins = [r[0] for r in conn.execute("SELECT path FROM files WHERE inode = ? AND stale = 0", (inode,))]
+    return any(p.startswith(d + "/") for p in chemins for d in autres)
+
+
+def _disk_entry(url: str, cle: str, serie: dict[str, Any], chemin: str, eps: set[int],
+                episodes: list[dict[str, Any]], lectures: dict[Any, Any], t: dict[str, Any]) -> dict[str, Any]:
+    """
+    L'entrée d'import manuel d'une vidéo du disque : qualité, langues et groupe que
+    Sonarr lit dans son nom ; à défaut de qualité, dans le nom de son torrent, placé
+    après le titre de la série et le numéro de l'épisode. Inconnue sinon.
+    """
+    p = lectures.get(os.path.basename(chemin)) or {}
+    info = p.get("parsedEpisodeInfo") or {}
+    if not ((info.get("quality") or {}).get("quality") or {}).get("id"):
+        e = min((x for x in episodes if x["id"] in eps), key=lambda x: (x["seasonNumber"], x["episodeNumber"]))
+        titre = re.sub(r"[:/\\]", " ", serie.get("title") or "")
+        nom = f"{titre} S{e['seasonNumber']:02d}E{e['episodeNumber']:02d} {t.get('name') or ''}"
+        p = _arr_request("GET", url, cle, "parse", params={"title": nom}) or {}
+        info = p.get("parsedEpisodeInfo") or {}
+    qualite = info.get("quality") or {"quality": {"id": 0, "name": "Unknown"},
+                                      "revision": {"version": 1, "real": 0, "isRepack": False}}
+    return {"path": chemin, "seriesId": serie["id"], "episodeIds": sorted(eps), "quality": qualite,
+            "languages": p.get("languages") or info.get("languages") or [],
+            "releaseGroup": info.get("releaseGroup") or "", "indexerFlags": 0,
+            "releaseType": "multiEpisode" if len(eps) > 1 else "singleEpisode"}
 
 
 # ── Assistant d'import, règle 5 : accorder la demande Seerr et la saison Sonarr ─

@@ -185,8 +185,10 @@ def test_une_saison_n_est_pas_recherchee_deux_fois_en_3_jours(stugo):
     stugo["packs"] = []
     verdicts, _ = app.run_season_holes(contexte())
     assert verdicts[0]["decision"] == "pack-hole-none"
+    # « StuGo S01 » une seule fois, puis le titre seul pour la lecture propre, en simulation.
+    assert stugo["recherches"] == ["StuGo S01", "StuGo"]
     assert app.run_season_holes(contexte()) == ([], 0)
-    assert len(stugo["recherches"]) == 1
+    assert stugo["recherches"] == ["StuGo S01", "StuGo"]
 
 
 def test_rien_tant_que_le_pack_ajoute_est_en_route(stugo):
