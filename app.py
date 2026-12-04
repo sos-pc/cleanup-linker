@@ -30,7 +30,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable, Iterator, NamedTuple
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -4912,14 +4912,15 @@ def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
         return fin("pack-ok", "aucun épisode manquant dans la saison", "✓")
     lecture = not IMPORT_ASSIST_LECTURE_DRY_RUN
     lectures: dict[Any, Any] = {}
+    titres = _id_titres("sonarr", serie, {})
     couverts = _pack_coverage(url, cle, serie_id, saison, episodes, noms, propre=lecture, cache=lectures,
-                              tailles=dict(fichiers)) & voulus
+                              tailles=dict(fichiers), titres=titres) & voulus
     # Lecture propre en simulation : ce qu'elle aurait lu, quand elle aurait lu autre chose.
     note = ""
     if not lecture:
         try:
             propres = _pack_coverage(url, cle, serie_id, saison, episodes, noms, propre=True, cache=lectures,
-                                     tailles=dict(fichiers)) & voulus
+                                     tailles=dict(fichiers), titres=titres) & voulus
             if propres != couverts:
                 note = f" (lecture propre, en simulation : {len(propres)}/{len(voulus)})"
         except Exception as e:
@@ -5193,8 +5194,13 @@ def _pack_finish(
 
 
 def _episodes_lus(chemin: str, lus: dict[str, list[int]]) -> list[int]:
-    """Les épisodes notés pour cette vidéo à l'ajout du pack : sa clé est son chemin dans le .torrent."""
-    return next((ids for nom, ids in lus.items() if chemin == nom or chemin.endswith("/" + nom)), [])
+    """
+    Les épisodes notés pour cette vidéo à l'ajout du pack : sa clé est son chemin dans le
+    .torrent, sous la racine. Le plus long qui termine le sien : « EN/Ninja 01.mkv » passe
+    avant « Ninja 01.mkv », une autre vidéo, à la racine.
+    """
+    cles = [nom for nom in lus if chemin == nom or chemin.endswith("/" + nom)]
+    return lus[max(cles, key=len)] if cles else []
 
 
 def _pack_recover() -> int:
@@ -5254,7 +5260,7 @@ def _pack_coverage(url: str, cle: str, serie_id: int, saison: int,
 def _pack_file_episodes(url: str, cle: str, serie_id: int, saison: int,
                         episodes: list[dict[str, Any]], noms: list[str], *, propre: bool = False,
                         toutes: bool = False, cache: dict[Any, Any] | None = None,
-                        tailles: dict[str, int] | None = None) -> dict[str, set[int]]:
+                        tailles: dict[str, int] | None = None, titres: Iterable[str] = ()) -> dict[str, set[int]]:
     """
     Épisodes de la saison qu'apporte chaque vidéo, d'après le parseur de Sonarr.
     Seul le nom du fichier compte, comme à l'import : une vidéo qui ne porte pas
@@ -5262,16 +5268,21 @@ def _pack_file_episodes(url: str, cle: str, serie_id: int, saison: int,
 
     `propre` : la lecture propre complète celle de Sonarr — titre exact de l'épisode
     pour une vidéo qu'il range sous une autre série (_lecture_par_titre), numéro lu
-    dans le nom de celles dont il ne tire rien (_lecture_propre). `toutes` : les
-    épisodes de toutes les saisons comptent, pour un pack de plusieurs saisons ;
-    `episodes` est alors la série entière. `cache` garde les lectures de Sonarr d'un
-    appel à l'autre ; `tailles` donne la taille de chaque vidéo.
+    dans le nom de celles dont il ne tire rien (_lecture_propre), avec les titres
+    connus de la série (`titres`). Quand une vidéo porte l'un d'eux, celles qui portent
+    un autre titre devant leur numéro sont d'une autre série : elles ne couvrent rien,
+    que Sonarr les numérote ou non. `toutes` : les épisodes de toutes les saisons
+    comptent, pour un pack de plusieurs saisons ; `episodes` est alors la série
+    entière. `cache` garde les lectures de Sonarr d'un appel à l'autre ; `tailles`
+    donne la taille de chaque vidéo.
     """
     cache = {} if cache is None else cache
+    titres = list(titres)
     gardes = [e for e in episodes if toutes or e.get("seasonNumber") == saison]
     par_numero = {(e.get("seasonNumber"), e["episodeNumber"]): e["id"] for e in gardes}
     par_absolu = {e["absoluteEpisodeNumber"]: e["id"] for e in gardes if e.get("absoluteEpisodeNumber")}
     par_fichier: dict[str, set[int]] = {}
+    zones: dict[str, str] = {}  # ce que dit de la série le titre que Sonarr lit dans le nom (_lecture_zone)
     a_lire: list[str] = []
     for nom in noms:
         base = os.path.basename(nom)
@@ -5281,6 +5292,7 @@ def _pack_file_episodes(url: str, cle: str, serie_id: int, saison: int,
         info = p.get("parsedEpisodeInfo") or {}
         couverts: set[int] = set()
         serie = p.get("series") or {}
+        zone = ""
         if not info or info.get("fullSeason"):
             pass
         elif serie:
@@ -5291,25 +5303,40 @@ def _pack_file_episodes(url: str, cle: str, serie_id: int, saison: int,
                 couverts = {e["id"] for e in p.get("episodes") or [] if toutes or e.get("seasonNumber") == saison}
             elif propre:
                 couverts = _lecture_par_titre(nom, gardes, p.get("episodes") or [])
-        elif info.get("episodeNumbers"):
-            if toutes or info.get("seasonNumber") == saison:
-                couverts = {par_numero[(info.get("seasonNumber"), n)] for n in info["episodeNumbers"]
-                            if (info.get("seasonNumber"), n) in par_numero}
+            zone = "serie" if serie.get("id") == serie_id or couverts else ""
         else:
-            couverts = {par_absolu[n] for n in info.get("absoluteEpisodeNumbers") or [] if n in par_absolu}
+            if info.get("episodeNumbers"):
+                if toutes or info.get("seasonNumber") == saison:
+                    couverts = {par_numero[(info.get("seasonNumber"), n)] for n in info["episodeNumbers"]
+                                if (info.get("seasonNumber"), n) in par_numero}
+            else:
+                couverts = {par_absolu[n] for n in info.get("absoluteEpisodeNumbers") or [] if n in par_absolu}
+            if propre:
+                zone = _lecture_zone(info.get("seriesTitle") or "", titres)
         par_fichier[nom] = couverts
+        zones[nom] = zone
         # Lue seulement si Sonarr n'en tire aucun épisode : une vidéo qu'il range dans une
         # autre saison de la série reste à lui, même si son numéro dit autre chose.
         if propre and not couverts and serie.get("id") in (None, serie_id) and not p.get("episodes"):
             a_lire.append(nom)
+    if not propre:
+        return par_fichier
+    porte = "serie" in zones.values()
+    lus: dict[str, set[int]] = {}
     if a_lire:
         # Les numéros se lisent dans toute la série : un numéro absolu n'a de sens qu'avec toutes ses saisons.
         cle_serie = ("episodes", serie_id)
         if cle_serie not in cache:
             cache[cle_serie] = _arr_request("GET", url, cle, "episode", params={"seriesId": serie_id}) or []
-        deja = set().union(*par_fichier.values())
-        for nom, eps in _lecture_propre(a_lire, cache[cle_serie], saison, toutes, tailles or {}).items():
-            par_fichier[nom] = eps - deja
+        lus, porte_lu = _lecture_propre(a_lire, cache[cle_serie], saison, toutes, tailles or {}, titres, porte)
+        porte = porte or porte_lu
+    if porte:
+        for nom, zone in zones.items():
+            if zone == "autre":
+                par_fichier[nom] = set()
+    deja = set().union(*par_fichier.values())
+    for nom, eps in lus.items():
+        par_fichier[nom] = eps - deja
     return par_fichier
 
 
@@ -5322,11 +5349,13 @@ def _pack_file_episodes(url: str, cle: str, serie_id: int, saison: int,
 # de 2023, et la règle 4 a lu 0 épisode sur 27 dans le bon pack de la série de 1996, le
 # 3 décembre 2026. La lecture propre complète la sienne, sans jamais la contredire.
 
-# « S01E05 », « S01 E05 », « 1x05 » : saison et épisode.
-_LECTURE_SXE = re.compile(r"(?<![a-z0-9])s(\d{1,2})[\s._-]?e(\d{1,3})(?![0-9])", re.IGNORECASE)
-_LECTURE_X = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![a-z0-9])", re.IGNORECASE)
+# « S01E05 », « S01 E05 », « 1x05 » : saison et épisode. Un numéro à décimale (« Ep11.5 », « S01E11.5 ») est
+# un récapitulatif ou un spécial, que TVDB range ailleurs (Nana « Ep11.5 » est S00E01) : il ne se lit pas.
+_LECTURE_SXE = re.compile(r"(?<![a-z0-9])s(\d{1,2})[\s._-]?e(\d{1,3})(?![0-9]|\.\d(?![0-9]))", re.IGNORECASE)
+_LECTURE_X = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![a-z0-9]|\.\d(?![0-9]))", re.IGNORECASE)
 # « Episode 05 », « Ep.05 », « E05 », « OAV 1 », « #3 » : un numéro absolu, dit comme tel.
-_LECTURE_MARQUE = re.compile(r"(?<![a-z0-9])(?:[eé]pisode|ep|e|ova|oav|#)[\s._-]*(\d{1,3})(?![0-9])", re.IGNORECASE)
+_LECTURE_MARQUE = re.compile(r"(?<![a-z0-9])(?:[eé]pisode|ep|e|ova|oav|#)[\s._-]*(\d{1,3})(?![0-9]|\.\d(?![0-9]))",
+                             re.IGNORECASE)
 # Un nombre seul, de un à trois chiffres, version comprise (« 01v2 ») : ni année, ni résolution, ni « 5.1 »,
 # ni « x264 », ni « 10bit ».
 _LECTURE_NOMBRE = re.compile(r"(?<![a-z0-9.])(\d{1,3})(?:v\d)?(?![0-9a-z]|\.\d)", re.IGNORECASE)
@@ -5343,6 +5372,20 @@ _LECTURE_DISQUE = re.compile(r"(?:^|/)(?:video_ts|bdmv)(?:/|$)|\.(?:iso|img)$", 
 # L'article qui ouvre un titre d'épisode : TVDB écrit « The Handsome Swordsman of Legend: … », la
 # release « Handsome Swordsman of Legend … ».
 _LECTURE_ARTICLE = re.compile(r"^\s*(?:the|an?|les?|la|l['’])\s+", re.IGNORECASE)
+# Ce qui numérote sans nommer, devant le numéro d'une vidéo : « Episode 05 », « OAV 2 », « Vol. 3 », « Disc 1 »,
+# une langue. Ces mots ne disent pas de quelle série elle est.
+_LECTURE_MOTS = frozenset({
+    "episode", "episodes", "ep", "eps", "ova", "ovas", "oav", "oavs", "oad", "vol", "volume", "disc", "disque", "disk",
+    "dvd", "cd", "tv", "part", "partie", "chapter", "chapitre", "no", "num", "numero", "number", "sub", "subs", "dub",
+    "raw", "vost", "vf", "eng", "jap", "jpn", "jp", "rus", "fr", "fra", "fre", "ita", "spa", "esp", "ger", "deu"})
+
+
+class _Lu(NamedTuple):
+    """L'épisode que désigne le nom d'une vidéo (_lecture_nom)."""
+    saison: int | None  # None : un numéro absolu
+    numero: int
+    zone: str  # ce que dit de la série la partie du nom qui précède le numéro (_lecture_zone)
+    seul: bool  # un nombre d'un seul chiffre, sans marque (« Youma 2 ») : il ne vaut qu'avec d'autres
 
 
 def _titre_suit(reste: str, titre: str | None) -> bool:
@@ -5372,56 +5415,143 @@ def _lecture_par_titre(nom: str, episodes: list[dict[str, Any]], autres: list[di
     return {e["id"]}
 
 
-def _lecture_nom(chemin: str) -> tuple[int | None, int] | None:
+def _lecture_sans_titre(nom: str, titres: Iterable[str]) -> str:
     """
-    L'épisode que le nom d'une vidéo désigne, lu sans Sonarr : (saison, numéro) pour
-    « S01E05 » ou « 1x05 » ; (None, numéro absolu) pour « Episode 05 », « OAV 1 », ou un
-    nombre seul hors crochets (« [01] » compte). None si rien de sûr : deux numéros
-    différents, un bonus, une image de disque.
+    Le nom, chaque titre connu de la série qui s'y lit (_id_lecture) remplacé par autant
+    d'espaces : les positions ne bougent pas. Le nombre d'un titre n'est pas un numéro
+    d'épisode : « Golgo 13 - The Professional » n'est pas l'épisode 13, « Golgo 13 - 05 »
+    est l'épisode 5.
+    """
+    for titre in titres:
+        for cherches in _id_cherches(titre):
+            jetons = _id_jetons(nom)
+            lu = _id_lecture(cherches, [m for m, _ in jetons])
+            if lu:
+                debut = jetons[lu[0][0]][1]
+                fin = _MOT_RE.match(nom, jetons[lu[0][-1]][1]).end()
+                nom = nom[:debut] + " " * (fin - debut) + nom[fin:]
+    return nom
+
+
+def _lecture_zone(zone: str, titres: Iterable[str]) -> str:
+    """
+    Ce que dit de la série la partie d'un nom de vidéo qui précède son numéro : « serie »
+    si elle porte un titre connu de la série, en entier, ou seulement des mots de l'un
+    d'eux (« Hakkenden 08 » pour « The Hakkenden: Legend of the Dog Warriors ») ; « autre »
+    si d'autres mots y font un titre (« Ninja Scroll - 01 » dans un pack de Ninja
+    Resurrection) ; « » si elle n'en porte aucun (« 01 - … », « [Groupe] Episode 01 »).
+    Ce qui est entre crochets (groupe, qualité) ne sert qu'à y trouver le titre de la série.
+    """
+    facons = [c for t in titres for c in _id_cherches(t)]
+    if any(_id_lecture(c, _id_mots(zone)) for c in facons):
+        return "serie"
+    mots = {_id_forme(m) for m in _id_utiles(_id_mots(_LECTURE_CROCHETS.sub(" ", zone)))
+            if not _ID_SUITE.match(m) and m not in _LECTURE_MOTS}
+    mots = {m for m in mots if not m.isdigit()}
+    if not mots:
+        return ""
+    return "serie" if any(mots <= set().union(*c) for c in facons) else "autre"
+
+
+def _lecture_nom(chemin: str, titres: Iterable[str] = ()) -> _Lu | None:
+    """
+    L'épisode que le nom d'une vidéo désigne, lu sans Sonarr, une fois ôtés les titres
+    connus de la série (`titres`, _lecture_sans_titre) : (saison, numéro) pour « S01E05 »
+    ou « 1x05 » ; (None, numéro absolu) pour « Episode 05 », « OAV 1 », un nombre seul
+    hors crochets, ou « [01] ». None si rien de sûr : deux numéros différents, marqués ou
+    non (« Hakkenden OVA 2 - 05 »), un bonus, une image de disque. Un chiffre seul sans
+    marque (« Youma 2 ») est noté `seul` : il ne vaut qu'avec d'autres (_lecture_propre).
     """
     if _LECTURE_DISQUE.search(chemin) or _LECTURE_BONUS.search(chemin):
         return None
-    base = _id_sans_resolution(os.path.splitext(os.path.basename(chemin))[0])
-    vus = {(int(s), int(e)) for s, e in _LECTURE_SXE.findall(base) + _LECTURE_X.findall(base)}
-    if vus:
-        return vus.pop() if len(vus) == 1 else None
-    marques = {int(n) for n in _LECTURE_MARQUE.findall(_LECTURE_CROCHETS.sub(" ", base))}
+    titres = list(titres)
+    base = unicodedata.normalize("NFC", _id_sans_resolution(os.path.splitext(os.path.basename(chemin))[0]))
+    texte = _lecture_sans_titre(base, titres)
+
+    def vide(m: re.Match[str]) -> str:
+        return " " * len(m.group())
+
+    numeros: dict[tuple[int, int], int] = {}
+    for m in [*_LECTURE_SXE.finditer(texte), *_LECTURE_X.finditer(texte)]:
+        numeros.setdefault((int(m.group(1)), int(m.group(2))), m.start())
+    if numeros:
+        if len(numeros) > 1:
+            return None
+        (s, e), debut = numeros.popitem()
+        return _Lu(s, e, _lecture_zone(base[:debut], titres), False)
+    sans = _LECTURE_CROCHETS.sub(vide, texte)
+    marques: dict[int, int] = {}
+    for m in _LECTURE_MARQUE.finditer(sans):
+        marques.setdefault(int(m.group(1)), m.start())
+    # Les autres nombres : entre crochets seuls (« [01] »), ou hors crochets, sans marque ni total.
+    nus: dict[int, tuple[int, bool]] = {}
+    for m in [*re.finditer(r"\[\s*(\d{1,3})\s*\]", texte),
+              *_LECTURE_NOMBRE.finditer(_LECTURE_TOTAL.sub(vide, _LECTURE_MARQUE.sub(vide, sans)))]:
+        debut, seul = nus.get(int(m.group(1)), (m.start(), True))
+        nus[int(m.group(1))] = (min(debut, m.start()), seul and len(m.group(1)) == 1)
     if marques:
-        return (None, marques.pop()) if len(marques) == 1 else None
-    seuls = {int(n) for n in re.findall(r"\[\s*(\d{1,3})\s*\]", base)}
-    seuls |= {int(n) for n in _LECTURE_NOMBRE.findall(_LECTURE_TOTAL.sub(" ", _LECTURE_CROCHETS.sub(" ", base)))}
-    return (None, seuls.pop()) if len(seuls) == 1 else None
+        if len(marques) > 1 or set(nus) - set(marques):
+            return None
+        n, debut = marques.popitem()
+        return _Lu(None, n, _lecture_zone(base[:debut], titres), False)
+    if len(nus) != 1:
+        return None
+    n, (debut, seul) = nus.popitem()
+    return _Lu(None, n, _lecture_zone(base[:debut], titres), seul)
 
 
 def _lecture_propre(noms: list[str], episodes: list[dict[str, Any]], saison: int, toutes: bool,
-                    tailles: dict[str, int]) -> dict[str, set[int]]:
+                    tailles: dict[str, int], titres: Iterable[str] = (),
+                    titre_porte: bool = False) -> tuple[dict[str, set[int]], bool]:
     """
     Épisodes des vidéos dont Sonarr ne tire rien, d'après leur nom (_lecture_nom) ;
-    `episodes` est la série entière. Un numéro sans saison est un numéro absolu : celui
-    de l'épisode (absoluteEpisodeNumber), à défaut son rang dans la série, saisons dans
-    l'ordre. Il n'est sûr que si la série n'a qu'une saison, ou si les vidéos vont
-    exactement de 1 au nombre d'épisodes de la série : une saison 2 numérotée de 1 à 7
-    se lirait sinon comme la saison 1. Deux vidéos pour un même épisode (le pack de
-    Ninja Resurrection en a trois versions) : la plus grande seule.
+    `episodes` est la série entière, `titres` ses titres connus. Un numéro sans saison
+    est un numéro absolu : le rang de l'épisode dans la série, saisons dans l'ordre, lu
+    seulement là où TVDB le numérote de même (Nana : il compte les récapitulatifs, et
+    « Ep20 » serait S01E19). Il n'est sûr que si la série n'a qu'une saison,
+    ou si les vidéos vont exactement de 1 au nombre d'épisodes de la série : une saison 2
+    numérotée de 1 à 7 se lirait sinon comme la saison 1. Deux vidéos pour un même
+    épisode (le pack de Ninja Resurrection en a trois versions) : la plus grande seule.
+
+    Les autres vidéos du lot gardent de deux pièges :
+    - quand l'une d'elles porte un titre connu de la série devant son numéro, ou une
+      vidéo que Sonarr a lue (`titre_porte`), celles qui en portent un autre sont d'une
+      autre série : « Ninja Scroll - 01 » dans un pack de Ninja Resurrection ;
+    - un chiffre seul, sans marque, n'est lu que si le lot a aussi le 1 et le 2 ainsi
+      écrits : « Youma 2 » seul, ou « Youma », « Youma 2 », « Youma 3 », sont des films.
+    Rend les épisodes de chaque vidéo, et si l'une d'elles porte un titre de la série.
     """
     serie = sorted((e for e in episodes if (e.get("seasonNumber") or 0) > 0),
                    key=lambda e: (e["seasonNumber"], e["episodeNumber"]))
     par_numero = {(e["seasonNumber"], e["episodeNumber"]): e for e in serie}
-    if any(e.get("absoluteEpisodeNumber") for e in serie):
-        par_absolu = {e["absoluteEpisodeNumber"]: e for e in serie if e.get("absoluteEpisodeNumber")}
-    else:
-        par_absolu = dict(enumerate(serie, 1))
-    lus = {nom: _lecture_nom(nom) for nom in noms}
-    absolus = {lu[1] for lu in lus.values() if lu and lu[0] is None}
+    # Le rang de l'épisode, là où il est aussi son numéro absolu chez TVDB. Ailleurs (TVDB compte les
+    # récapitulatifs de Nana : « 11.5 » est l'absolu 12, S01E20 l'absolu 21), une release peut suivre l'un
+    # ou l'autre : rien n'est lu.
+    absolus_tvdb: dict[int, set[int]] = {}
+    for e in episodes:
+        if e.get("absoluteEpisodeNumber"):
+            absolus_tvdb.setdefault(e["absoluteEpisodeNumber"], set()).add(e["id"])
+    par_absolu = {rang: e for rang, e in enumerate(serie, 1)
+                  if e.get("absoluteEpisodeNumber") in (None, rang) and absolus_tvdb.get(rang, {e["id"]}) == {e["id"]}}
+    titres = list(titres)
+    lus: dict[str, _Lu] = {}
+    for nom in noms:
+        lu = _lecture_nom(nom, titres)
+        if lu:
+            lus[nom] = lu
+    porte = any(lu.zone == "serie" for lu in lus.values())
+    if porte or titre_porte:
+        lus = {nom: lu for nom, lu in lus.items() if lu.zone != "autre"}
+    if not {1, 2} <= {lu.numero for lu in lus.values() if lu.seul}:
+        lus = {nom: lu for nom, lu in lus.items() if not lu.seul}
+    absolus = {lu.numero for lu in lus.values() if lu.saison is None}
     sur = len({e["seasonNumber"] for e in serie}) == 1 or absolus == set(range(1, len(serie) + 1))
     retenue: dict[int, str] = {}
     for nom, lu in sorted(lus.items()):
-        if not lu:
-            continue
-        if lu[0] is not None:
-            e = par_numero.get(lu)
+        if lu.saison is not None:
+            e = par_numero.get((lu.saison, lu.numero))
         else:
-            e = par_absolu.get(lu[1]) if sur else None
+            e = par_absolu.get(lu.numero) if sur else None
         if e is None or not (toutes or e["seasonNumber"] == saison):
             continue
         autre = retenue.get(e["id"])
@@ -5430,7 +5560,7 @@ def _lecture_propre(noms: list[str], episodes: list[dict[str, Any]], saison: int
     par_fichier: dict[str, set[int]] = {nom: set() for nom in noms}
     for eid, nom in retenue.items():
         par_fichier[nom].add(eid)
-    return par_fichier
+    return par_fichier, porte
 
 
 _LANGUE_FRENCH = 2  # identifiant de la langue French dans Radarr et Sonarr
@@ -6026,6 +6156,7 @@ def _pack_choice(
         return None, [f"{quoi} à la hauteur dans Prowlarr"] + ecartes
 
     candidats.sort(key=lambda c: (-c[0], -c[1], -c[2]))
+    titres = _id_titres("sonarr", serie, ctx) if propre else []
     # Les packs au seuil d'abord ; à défaut, ceux d'une autre langue ou d'une qualité
     # inconnue, qui ne serviront qu'à combler les trous. Chaque groupe a son lot de
     # .torrent à lire.
@@ -6047,7 +6178,8 @@ def _pack_choice(
                 ecartes.append(f"{titre} : {len(noms)} vidéos, trop pour être analysées")
                 continue
             par_fichier = _pack_file_episodes(url, cle, serie["id"], saison, episodes, noms, propre=propre,
-                                              toutes=toutes, cache=lectures, tailles=dict(meta["files"]))
+                                              toutes=toutes, cache=lectures, tailles=dict(meta["files"]),
+                                              titres=titres)
             couverts = set().union(*par_fichier.values()) & a_couvrir
             if couverts == a_couvrir:
                 return {"title": titre, "indexer": r.get("indexer") or "?", "seeders": seeders, "score": score,
@@ -6713,13 +6845,16 @@ def _holes_on_disk(url: str, cle: str, serie: dict[str, Any], saison: int, episo
 
     Un torrent hors corbeille et hors de la file de Sonarr, dont le nom porte un titre
     connu de la série (_pack_identite) ; ses vidéos entières (cochées, téléchargées,
-    présentes), lues comme celles d'un pack (_pack_file_episodes, lecture propre, toutes
-    saisons). Une vidéo n'est prise que si tous ses épisodes sont des trous, et pas si
-    elle a déjà un lien sous une autre série (_range_ailleurs). Pour un même épisode, la
-    plus grande. Rend, par vidéo, son entrée d'import manuel et le nom de son torrent.
+    présentes), lues ensemble comme celles d'un pack (_pack_file_episodes, lecture propre,
+    toutes saisons). Une vidéo n'est prise que si tous ses épisodes sont des trous, et pas
+    si elle a déjà un lien sous une série de Sonarr (_deja_rangees) : sous une autre, elle
+    est à elle ; sous celle-ci, elle y est déjà. Un torrent dont toutes les vidéos sont
+    ainsi rangées n'est pas lu. Pour un même épisode, la plus grande. Les lectures de
+    Sonarr servent d'une saison et d'une série à l'autre pendant le passage. Rend, par
+    vidéo, son entrée d'import manuel et le nom de son torrent.
 
     Un torrent que Sonarr suit encore, pour cette série ou une autre, lui reste : une
-    autre série du même nom ne l'a pas encore rangé, et _range_ailleurs ne le verrait
+    autre série du même nom ne l'a pas encore rangé, et _deja_rangees ne le verrait
     pas. Celui d'un film, même dans la file de Radarr, peut servir : un OAV demandé en
     film et en série est gardé deux fois (Blood Reign).
     """
@@ -6738,7 +6873,7 @@ def _holes_on_disk(url: str, cle: str, serie: dict[str, Any], saison: int, episo
     torrents = [t for t in torrents if (t.get("hash") or "").lower() not in ctx["file_sonarr"]]
     if not torrents:
         return []
-    lectures: dict[Any, Any] = {}
+    lectures = ctx.setdefault("lectures_disque", {})
     videos: list[tuple[int, str, set[int], dict[str, Any]]] = []
     with qbit_session() as s:
         for t in torrents:
@@ -6747,17 +6882,22 @@ def _holes_on_disk(url: str, cle: str, serie: dict[str, Any], saison: int, episo
             racine = (t.get("save_path") or "").rstrip("/")
             entiers = {f.get("name") or "": f.get("size") or 0 for f in r.json() or []
                        if (f.get("priority") or 0) > 0 and (f.get("progress") or 0) >= 1}
-            noms = [n for n in _video_names(list(entiers.items())) if os.path.isfile(os.path.join(racine, n))]
-            if not noms or len(noms) > _PACK_MAX_FILES:
+            chemins = {n: os.path.join(racine, n) for n in _video_names(list(entiers.items()))
+                       if os.path.isfile(os.path.join(racine, n))}
+            if not chemins or len(chemins) > _PACK_MAX_FILES:
                 continue
-            par_fichier = _pack_file_episodes(url, cle, serie["id"], saison, episodes, noms, propre=True,
-                                              toutes=True, cache=lectures, tailles=entiers)
-            videos += [(entiers.get(nom, 0), os.path.join(racine, nom), eps, t)
-                       for nom, eps in par_fichier.items() if eps and eps <= trous]
+            ranges = _deja_rangees(url, cle, list(chemins.values()), ctx)
+            if len(ranges) == len(chemins):
+                continue
+            # Toutes ses vidéos sont lues ensemble, même rangées : la lecture d'un numéro tient au lot entier.
+            par_fichier = _pack_file_episodes(url, cle, serie["id"], saison, episodes, list(chemins), propre=True,
+                                              toutes=True, cache=lectures, tailles=entiers, titres=titres)
+            videos += [(entiers.get(nom, 0), chemins[nom], eps, t) for nom, eps in par_fichier.items()
+                       if eps and eps <= trous and chemins[nom] not in ranges]
     pris: set[int] = set()
     sortie: list[dict[str, Any]] = []
     for _, chemin, eps, t in sorted(videos, key=lambda v: (-v[0], v[1])):
-        if eps & pris or _range_ailleurs(url, cle, chemin, serie, ctx):
+        if eps & pris:
             continue
         pris |= eps
         sortie.append({"torrent": t.get("name") or t["hash"],
@@ -6765,23 +6905,31 @@ def _holes_on_disk(url: str, cle: str, serie: dict[str, Any], saison: int, episo
     return sortie
 
 
-def _range_ailleurs(url: str, cle: str, chemin: str, serie: dict[str, Any], ctx: dict[str, Any]) -> bool:
+def _deja_rangees(url: str, cle: str, chemins: list[str], ctx: dict[str, Any]) -> set[str]:
     """
-    Cette vidéo a-t-elle déjà un lien dans le dossier d'une autre série de Sonarr,
-    d'après l'index des liens ? Oui aussi, par prudence, si elle est illisible.
+    Les vidéos qui ont déjà un lien dans le dossier d'une série de Sonarr, celle-ci
+    comprise, d'après l'index des liens ; par prudence, aussi celles qu'on ne peut pas
+    lire. Les dossiers des séries sont lus une fois par passage.
     """
-    try:
-        inode = os.stat(chemin).st_ino
-    except OSError:
-        return True
+    inodes: dict[str, int] = {}
+    illisibles: set[str] = set()
+    for chemin in chemins:
+        try:
+            inodes[chemin] = os.stat(chemin).st_ino
+        except OSError:
+            illisibles.add(chemin)
+    if not inodes:
+        return illisibles
     if "dossiers_series" not in ctx:
-        ctx["dossiers_series"] = {x["id"]: (x.get("path") or "").rstrip("/")
-                                  for x in _arr_request("GET", url, cle, "series") or [] if x.get("path")}
-    autres = [d for sid, d in ctx["dossiers_series"].items() if sid != serie["id"] and d]
+        ctx["dossiers_series"] = tuple((x.get("path") or "").rstrip("/") + "/"
+                                       for x in _arr_request("GET", url, cle, "series") or [] if x.get("path"))
+    uniques = sorted(set(inodes.values()))
     with _db_lock:
         with get_db() as conn:
-            chemins = [r[0] for r in conn.execute("SELECT path FROM files WHERE inode = ? AND stale = 0", (inode,))]
-    return any(p.startswith(d + "/") for p in chemins for d in autres)
+            lignes = conn.execute(f"SELECT inode, path FROM files WHERE stale = 0 AND inode IN "
+                                  f"({', '.join('?' * len(uniques))})", uniques).fetchall()
+    ranges = {inode for inode, chemin in lignes if chemin.startswith(ctx["dossiers_series"])}
+    return illisibles | {c for c, inode in inodes.items() if inode in ranges}
 
 
 def _disk_entry(url: str, cle: str, serie: dict[str, Any], chemin: str, eps: set[int],

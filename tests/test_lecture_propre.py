@@ -33,7 +33,9 @@ def remplacements():
 # ── Règle 2 : un téléchargement que l'*arr ne sait pas lire ──────────────────
 
 DL = "e" * 40
-NOM_SWORD = "[MCR] Sword for Truth [480p-AAC-Dual Audio][9AB34DBD]"
+# Les noms relevés le 4 décembre 2026 : le torrent, sa vidéo, et la release prise par Radarr.
+NOM_SWORD = "Sword for Truth [480p-AAC-Dual Audio]"
+VIDEO_SWORD = "Sword for Truth [480p-AAC-Dual Audio][9AB34DBD]  [MCR].mkv"
 RELEASE_SWORD = "Sword for Truth 1990 [480p-AAC-Dual Audio]"
 
 
@@ -41,7 +43,7 @@ RELEASE_SWORD = "Sword for Truth 1990 [480p-AAC-Dual Audio]"
 def sword(monkeypatch, tmp_path):
     """Sword for Truth dans Radarr : le torrent porte un nom sans année, que Radarr ne lit pas."""
     notes = {"post": []}
-    video = tmp_path / f"{NOM_SWORD}.mkv"
+    video = tmp_path / VIDEO_SWORD
     video.write_bytes(b"0" * 1024)
 
     def parse(kwargs):
@@ -142,7 +144,108 @@ def test_les_modes_disent_les_deux_simulations(monkeypatch):
     ("Hakkenden disc 1.iso", None),
 ])
 def test_lecture_nom(nom, attendu):
-    assert app._lecture_nom(nom) == attendu
+    lu = app._lecture_nom(nom)
+    assert (lu[:2] if lu else None) == attendu and not (lu and lu.seul)
+
+
+# ── Lecture propre : les pièges, cherchés le 4 décembre 2026 ─────────────────
+
+@pytest.mark.parametrize("nom,titres,attendu", [
+    # Le nombre d'un titre n'est pas un numéro d'épisode : sans le titre, « Golgo 13 - The Professional »
+    # était l'épisode 13, « Macross 7 Encore » l'épisode 7, et « Golgo 13 - 05 » n'était rien.
+    ("Golgo 13 - The Professional.mkv", ["Golgo 13"], None),
+    ("Golgo 13 - 05 [DVD].mkv", ["Golgo 13"], (None, 5)),
+    ("[Group] Golgo 13 - 13.mkv", ["Golgo 13"], (None, 13)),
+    ("Golgo XIII - 05.mkv", ["Golgo 13"], (None, 5)),
+    ("Macross 7 Encore.mkv", ["Macross 7"], None),
+    ("Mobile Suit Gundam 00 - 05.mkv", ["Mobile Suit Gundam 00"], (None, 5)),
+    ("[Kuraze] Blood Reign - Curse of the Yoma 02 (DVD) [4F8E8D7A].mkv", ["Blood Reign: Curse of the Yoma"], (None, 2)),
+    # Une marque et un autre nombre : deux numéros, rien de sûr (c'était l'OAV 2).
+    ("Hakkenden OVA 2 - 05.avi", [], None),
+    ("Episode 05 - Part 2.avi", [], None),
+    ("Hakkenden E13 of 13.avi", [], (None, 13)),
+    # Un numéro à décimale est un récapitulatif ou un spécial : Nana « Ep11.5 » est S00E01, pas l'épisode 11
+    # (relevé dans la bibliothèque par l'essai à blanc du 4 décembre 2026).
+    ("Nana.Ep11.5.MULTi.DVDRip.x264-NEGI3737.mkv", [], None),
+    ("Show.S01E11.5.mkv", [], None),
+    ("Show 1x11.5.mkv", [], None),
+    ("Show - 06.5 [1080p].mkv", [], None),
+    ("Show Ep11,5.mkv", [], None),
+    ("Show.S01E11.1080p.WEB.mkv", [], (1, 11)),
+    ("Show.E11.1080p.mkv", [], (None, 11)),
+    ("Show - 11.v2.mkv", [], (None, 11)),
+])
+def test_lecture_nom_piegee(nom, titres, attendu):
+    lu = app._lecture_nom(nom, titres)
+    assert (lu[:2] if lu else None) == attendu
+
+
+@pytest.mark.parametrize("zone,attendu", [
+    ("Ninja Resurrection - ", "serie"),
+    ("[BBF] Makai Tenshou - Ninja Resurrection OAV ", "serie"),
+    ("[Fosky_Fansub][Ninja_Resurrection][DVDrip]", "serie"),  # le titre entre crochets compte
+    ("Hakkenden ", "serie"),  # une partie du titre
+    ("Ninja Scroll - The Series - ", "autre"),
+    ("Ninja ", "serie"),
+    ("[Fansubber] Episode ", ""),  # ni le groupe ni la marque ne font un titre
+    ("", ""),
+])
+def test_lecture_zone(zone, attendu):
+    assert app._lecture_zone(zone, ["Ninja Resurrection", "The Hakkenden: Legend of the Dog Warriors"]) == attendu
+
+
+def test_un_chiffre_seul_ne_vaut_qu_avec_le_1_et_le_2():
+    """« Youma 2 » seul, ou la trilogie « Youma », « Youma 2 », « Youma 3 » : des films, pas les épisodes 2 et 3."""
+    serie = serie_de(13)
+    assert app._lecture_nom("Youma 2.avi").seul and not app._lecture_nom("Youma OAV 2.avi").seul
+    lus, _ = app._lecture_propre(["Youma 2.avi"], serie, 1, False, {})
+    assert lus == {"Youma 2.avi": set()}
+    lus, _ = app._lecture_propre(["Youma.mkv", "Youma 2.mkv", "Youma 3.mkv"], serie, 1, False, {})
+    assert set().union(*lus.values()) == set()
+    # Numérotées à partir de 1, ce sont des épisodes.
+    lus, _ = app._lecture_propre([f"Youma {n}.avi" for n in range(1, 14)], serie, 1, False, {})
+    assert lus["Youma 2.avi"] == {102} and lus["Youma 13.avi"] == {113}
+
+
+def test_un_pack_de_deux_series_ne_prend_que_la_sienne():
+    """Ninja Scroll, un film plus gros, ne passe plus pour l'OAV 1 de Ninja Resurrection."""
+    noms = ["Ninja Scroll - 01.mkv", "Ninja Resurrection - 01.mkv", "Ninja Resurrection - 02.mkv"]
+    tailles = {"Ninja Scroll - 01.mkv": 1500, "Ninja Resurrection - 01.mkv": 700, "Ninja Resurrection - 02.mkv": 700}
+    lus, porte = app._lecture_propre(noms, serie_de(2), 1, False, tailles, ["Ninja Resurrection"])
+    assert lus == {"Ninja Scroll - 01.mkv": set(), "Ninja Resurrection - 01.mkv": {101},
+                   "Ninja Resurrection - 02.mkv": {102}}
+    assert porte
+    # Une partie du titre reste la série.
+    noms = ["Hakkenden 01.avi", "The Hakkenden - Legend of the Dog Warriors 02.avi"]
+    lus, _ = app._lecture_propre(noms, serie_de(2), 1, False, {}, ["The Hakkenden: Legend of the Dog Warriors"])
+    assert lus == {noms[0]: {101}, noms[1]: {102}}
+    # Sans vidéo au titre de la série, rien n'est écarté : « Youma » est un autre nom de Blood Reign.
+    lus, porte = app._lecture_propre(["Youma 01.avi", "Youma 02.avi"], serie_de(2), 1, False, {},
+                                     ["Blood Reign: Curse of the Yoma"])
+    assert lus == {"Youma 01.avi": {101}, "Youma 02.avi": {102}} and not porte
+
+
+def test_une_video_que_sonarr_lit_sous_un_autre_titre_n_est_pas_prise(monkeypatch):
+    """Sonarr numérote « Ninja Scroll S01E01 » sans connaître la série : dans ce pack, elle est d'une autre."""
+    serie = serie_de(2)
+
+    def parse(kwargs):
+        if kwargs["params"]["title"].startswith("Ninja Scroll"):
+            return {"parsedEpisodeInfo": {"seriesTitle": "Ninja Scroll", "seasonNumber": 1, "episodeNumbers": [1]}}
+        return {}
+
+    monkeypatch.setattr(app, "_arr_request", faux_arr({("GET", "parse"): parse, ("GET", "episode"): serie}, []))
+    noms = ["Ninja Scroll S01E01.mkv", "Ninja Resurrection - 01.mkv", "Ninja Resurrection - 02.mkv"]
+    assert app._pack_file_episodes("u", "k", 508, 1, serie, noms)[noms[0]] == {101}  # hors lecture propre, inchangé
+    avec = app._pack_file_episodes("u", "k", 508, 1, serie, noms, propre=True, titres=["Ninja Resurrection"])
+    assert avec == {noms[0]: set(), noms[1]: {101}, noms[2]: {102}}
+
+
+def test_episodes_lus_le_chemin_le_plus_long():
+    lus = {"Ninja 01.mkv": [1], "EN/Ninja 01.mkv": [2]}
+    assert app._episodes_lus("/data/Racine/EN/Ninja 01.mkv", lus) == [2]
+    assert app._episodes_lus("/data/Racine/Ninja 01.mkv", lus) == [1]
+    assert app._episodes_lus("/data/Racine/FR/Ninja 03.mkv", lus) == []
 
 
 def serie_de(*saisons, absolus=False):
@@ -158,7 +261,7 @@ def serie_de(*saisons, absolus=False):
 
 def test_une_saison_seule_se_lit_par_numero():
     noms = [f"Hakkenden {n:02d}.avi" for n in range(1, 14)]
-    lus = app._lecture_propre(noms, serie_de(13), 1, False, {})
+    lus, _ = app._lecture_propre(noms, serie_de(13), 1, False, {})
     assert {nom: sorted(eps) for nom, eps in lus.items()} == {f"Hakkenden {n:02d}.avi": [100 + n] for n in range(1, 14)}
 
 
@@ -167,7 +270,7 @@ def test_deux_versions_d_un_episode_la_plus_grande_seule():
     noms = ["Ninja 01 [multiDub].mkv", "Ninja 01 [EN].mkv", "Ninja 02 [multiDub].mkv", "Ninja 02 [EN].mkv"]
     tailles = {"Ninja 01 [multiDub].mkv": 900, "Ninja 01 [EN].mkv": 500, "Ninja 02 [multiDub].mkv": 900,
                "Ninja 02 [EN].mkv": 500}
-    lus = app._lecture_propre(noms, serie_de(2), 1, False, tailles)
+    lus, _ = app._lecture_propre(noms, serie_de(2), 1, False, tailles)
     assert lus == {"Ninja 01 [multiDub].mkv": {101}, "Ninja 01 [EN].mkv": set(),
                    "Ninja 02 [multiDub].mkv": {102}, "Ninja 02 [EN].mkv": set()}
 
@@ -175,18 +278,48 @@ def test_deux_versions_d_un_episode_la_plus_grande_seule():
 def test_plusieurs_saisons_numerotees_de_1_a_n_seulement():
     """Une saison 2 numérotée de 1 à 6 se lirait comme la saison 1 : sans les 13 numéros, rien n'est lu."""
     serie = serie_de(7, 6)
-    assert set().union(*app._lecture_propre([f"Show {n:02d}.mkv" for n in range(1, 8)], serie, 1, True, {}).values()) == set()
-    toute = app._lecture_propre([f"Show {n:02d}.mkv" for n in range(1, 14)], serie, 1, True, {})
+    lus, _ = app._lecture_propre([f"Show {n:02d}.mkv" for n in range(1, 8)], serie, 1, True, {})
+    assert set().union(*lus.values()) == set()
+    toute, _ = app._lecture_propre([f"Show {n:02d}.mkv" for n in range(1, 14)], serie, 1, True, {})
     assert toute["Show 08.mkv"] == {201} and toute["Show 13.mkv"] == {206}
-    seule = app._lecture_propre([f"Show {n:02d}.mkv" for n in range(1, 14)], serie, 1, False, {})
+    seule, _ = app._lecture_propre([f"Show {n:02d}.mkv" for n in range(1, 14)], serie, 1, False, {})
     assert set().union(*seule.values()) == {101, 102, 103, 104, 105, 106, 107}
 
 
 def test_le_numero_absolu_de_la_serie_fait_foi():
     serie = serie_de(2, 2, absolus=True)
-    lus = app._lecture_propre([f"Show {n:02d}.mkv" for n in range(1, 5)] + ["Show S02E01.mkv"], serie, 2, False, {})
+    lus, _ = app._lecture_propre([f"Show {n:02d}.mkv" for n in range(1, 5)] + ["Show S02E01.mkv"], serie, 2, False, {})
     assert lus["Show 03.mkv"] == {201} and lus["Show 04.mkv"] == {202}
     assert lus["Show S02E01.mkv"] == set()  # déjà lu sous son numéro absolu : un seul fichier par épisode
+
+
+def test_un_numero_absolu_ne_se_lit_que_la_ou_tvdb_suit_le_rang():
+    """
+    Nana : TVDB compte les récapitulatifs, « 11.5 » est l'absolu 12 et S01E20 l'absolu 21. Une release qui les nomme
+    « Ep11.5 » numérote ses épisodes autrement : « Ep20 » se lisait S01E19 (essai à blanc du 4 décembre 2026).
+    Jusqu'à l'épisode 11, les deux numérotations désignent le même épisode : il se lit. Au-delà, rien, sauf « S01E20 ».
+    """
+    serie = serie_de(25, absolus=True)
+    for e in serie:
+        if e["episodeNumber"] >= 12:
+            e["absoluteEpisodeNumber"] += 1
+    serie.append({"id": 1, "seasonNumber": 0, "episodeNumber": 1, "absoluteEpisodeNumber": 12})
+    lus, _ = app._lecture_propre([f"Nana.Ep{n:02d}.mkv" for n in range(1, 26)], serie, 1, False, {})
+    assert {nom for nom, eps in lus.items() if eps} == {f"Nana.Ep{n:02d}.mkv" for n in range(1, 12)}
+    assert lus["Nana.Ep11.mkv"] == {111} and lus["Nana.Ep12.mkv"] == set() and lus["Nana.Ep20.mkv"] == set()
+    lus, _ = app._lecture_propre(["Nana.S01E20.mkv"], serie, 1, False, {})
+    assert lus == {"Nana.S01E20.mkv": {120}}
+    # Une suite que TVDB numérote après la série d'origine (absolu 27 pour S01E01) : rien n'est sûr.
+    serie = serie_de(2, absolus=True)
+    for e in serie:
+        e["absoluteEpisodeNumber"] += 26
+    lus, _ = app._lecture_propre(["Suite 01.mkv", "Suite 02.mkv"], serie, 1, False, {})
+    assert set().union(*lus.values()) == set()
+    # Un numéro absolu manquant ne gêne pas, tant que les autres suivent le rang.
+    serie = serie_de(3, absolus=True)
+    serie[2]["absoluteEpisodeNumber"] = None
+    lus, _ = app._lecture_propre(["Show 01.mkv", "Show 02.mkv", "Show 03.mkv"], serie, 1, False, {})
+    assert lus == {"Show 01.mkv": {101}, "Show 02.mkv": {102}, "Show 03.mkv": {103}}
 
 
 # ── Lecture propre : deux séries du même nom (Rurouni Kenshin, 1996 et 2023) ─
@@ -497,6 +630,33 @@ def test_un_torrent_que_sonarr_suit_encore_lui_reste(oav, tmp_path):
     oav["file_sonarr"] = [{"downloadId": FILM.upper(), "seriesId": 999}]
     app.run_season_holes(contexte(oav))
     assert imports(oav) == []
+
+
+def lectures_des_videos(oav):
+    return [p["title"] for m, e, p, j in oav["appels"] if (m, e) == ("GET", "parse") and p["title"] in VIDEOS_FILM]
+
+
+def test_un_torrent_deja_range_n_est_pas_lu(oav, tmp_path):
+    """Toutes ses vidéos ont un lien sous une série de Sonarr, celle-ci comprise : ni lecture, ni import."""
+    dossier = blood_reign(oav, tmp_path)
+    with app.get_db() as conn:
+        for i, nom in enumerate(VIDEOS_FILM):
+            conn.execute("INSERT INTO files (inode, path, torrent_hash, stale) VALUES (?, ?, NULL, 0)",
+                         ((dossier / nom).stat().st_ino,
+                          str(tmp_path / "Media" / "Blood Reign" / "Season 01" / f"Blood Reign S01E0{i}.mkv")))
+    app.run_season_holes(contexte(oav))
+    assert imports(oav) == [] and lectures_des_videos(oav) == []
+
+
+def test_le_disque_se_lit_une_fois_par_passage(oav, tmp_path):
+    """Les lectures de Sonarr servent d'une saison à l'autre : chaque vidéo n'est lue qu'une fois."""
+    blood_reign(oav, tmp_path)
+    ctx = contexte(oav)
+    for _ in range(2):
+        trouves = app._holes_on_disk("http://sonarr.invalid", "tests", oav["serie"], 1, oav["episodes"],
+                                     {5151, 5152}, [], ctx)
+        assert len(trouves) == 2
+    assert sorted(lectures_des_videos(oav)) == sorted(VIDEOS_FILM)
 
 
 # Un pack de deux saisons : la saison 1 le trouve, la saison 2 est comblée avec elle.
