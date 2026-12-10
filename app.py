@@ -31,6 +31,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Iterator, NamedTuple
+from urllib.parse import quote
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -151,6 +152,12 @@ IMPORT_ASSIST_TROUS_DRY_RUN = os.getenv("IMPORT_ASSIST_TROUS_DRY_RUN", "true").s
 # cherchent d'abord sur le disque, puis dans Prowlarr, au besoin sans « S01 » et sur
 # plusieurs saisons. Sa propre simulation, qui suit aussi celle de la règle 4.
 IMPORT_ASSIST_LECTURE_DRY_RUN = os.getenv("IMPORT_ASSIST_LECTURE_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
+# Détrompeur des règles 2, 4 et 6 : une release au titre d'une autre œuvre (un remake, un
+# film du même nom, « Monster: The Jeffrey Dahmer Story » pour l'anime « Monster ») n'est
+# ni renommée, ni prise pour une course, ni gardée comme pack. Sa propre simulation : en
+# simulation, les règles décident comme avant, et ce qu'il aurait changé est journalisé à part.
+IMPORT_ASSIST_DETROMPEUR_DRY_RUN = os.getenv("IMPORT_ASSIST_DETROMPEUR_DRY_RUN", "true").strip().lower() not in (
+    "0", "false", "no")
 PROWLARR_URL = os.getenv("PROWLARR_URL", "").rstrip("/")
 PROWLARR_API_KEY = os.getenv("PROWLARR_API_KEY", "")
 
@@ -3171,7 +3178,9 @@ def _assist_modes() -> str:
             f"téléchargement illisible {mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_ILLISIBLE_DRY_RUN)}), "
             f"{_regle(4)} {r4}, {_regle(5)} {r5}, {_regle(6)} {mode(IMPORT_ASSIST_MORT_DRY_RUN)} "
             f"(mort-nés après {IMPORT_ASSIST_MORT_JAMAIS_HEURES:g} h {mode(IMPORT_ASSIST_MORT_DRY_RUN or IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN)}), "
-            f"{_regle(7)} {mode(IMPORT_ASSIST_INUTILE_DRY_RUN)} (releases piégées {mode(IMPORT_ASSIST_PIEGE_DRY_RUN)})")
+            f"{_regle(7)} {mode(IMPORT_ASSIST_INUTILE_DRY_RUN)} (releases piégées {mode(IMPORT_ASSIST_PIEGE_DRY_RUN)}), "
+            f"détrompeur des règles 2, 4 et 6 {mode(IMPORT_ASSIST_DETROMPEUR_DRY_RUN)}"
+            + ("" if SEERR_URL and SEERR_API_KEY else " (sans Seerr : année et date de la release seulement)"))
 
 
 @contextmanager
@@ -4357,7 +4366,9 @@ def _misnamed(
     (`illisible`, _unparsable), dont rien n'est dans la bibliothèque. Le torrent prend le
     titre de la release, s'il désigne à lui seul ce média ; sinon un nom refait, si
     l'identité est confirmée (_id_confirmee), sous l'interrupteur de simulation de
-    l'identité confirmée. Un téléchargement illisible suit aussi le sien.
+    l'identité confirmée. Un téléchargement illisible suit aussi le sien. Avant tout,
+    le détrompeur : rien n'est renommé si la release désigne une autre œuvre du même
+    titre, ou peut en désigner une (_detrompeur).
     """
     dry = ctx["apercu"] or IMPORT_ASSIST_NOM_DRY_RUN
     if illisible:
@@ -4389,6 +4400,24 @@ def _misnamed(
     if suspects:
         return signaler("rename-suspect", f"{', '.join(suspects[:3])} dans le torrent : release suspecte, "
                                           "rien n'est renommé")
+
+    # Détrompeur : une release d'une autre œuvre du même titre, ou qui peut en être une,
+    # n'est pas renommée ; l'*arr l'importerait sous ce média.
+    fiche = _arr_request("GET", url, cle, f"{'movie' if arr == 'radarr' else 'series'}/{media_id}") or {}
+    publie = (max(grabs, key=lambda g: g.get("date") or "").get("data") or {}).get("publishedDate")
+    detrompe = _detrompeur(arr, fiche, [release, nom_actuel], ctx, videos=_torrent_videos(t) or [], publie=publie)
+    if detrompe.sens in ("autre", "ambigu"):
+        if not IMPORT_ASSIST_DETROMPEUR_DRY_RUN:
+            if detrompe.sens == "autre":
+                return _wrong_work(arr, url, cle, dl, records, t, verdict, dry, f"détrompeur : {detrompe.raison}")
+            # Seulement ambiguë : l'identifiant de l'indexeur la relie à ce média. À voir à la main.
+            return ecarte(f"détrompeur : {detrompe.raison}", 2, dry)
+        _detrompe_note(dl, arr, titre, 2, f"{detrompe.raison} → " + (
+            "serait retirée de la file en liste noire, et mise en corbeille" if detrompe.sens == "autre"
+            else "rien ne serait renommé, à voir à la main"))
+    elif detrompe.sens == "inconnu" and not IMPORT_ASSIST_DETROMPEUR_DRY_RUN:
+        verdict.update(decision="rename-pending", reason=f"détrompeur : {detrompe.raison}, on attend")
+        return verdict, False
 
     # Le nom à donner : le titre de la release, s'il désigne ce média sans l'aide de
     # l'identifiant ; sinon un nom refait, une fois l'identité confirmée sans lui.
@@ -4630,6 +4659,40 @@ def _useless(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any]
             verdict["reason"] = details
     _assist_record(dl, arr, titre, "useless", details, dry, 7)
     _assist_log(7, "✓", arr, titre, details, dry)
+    return verdict, True
+
+
+def _wrong_work(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any]], t: dict[str, Any],
+                verdict: dict[str, Any], dry: bool, constat: str) -> tuple[dict[str, Any], bool]:
+    """
+    Règle 2, détrompeur : un téléchargement qui désigne une autre œuvre du même titre ne
+    sera jamais celui de ce média. Il sort de la file en liste noire, pour ce média
+    seulement : la même release reste à prendre pour l'autre œuvre, et l'*arr ne la
+    reprend pas à sa prochaine recherche. Aucune recherche n'est relancée, comme aux
+    règles 4 et 7. Il part en corbeille, arrêté, sauf un fini ou un privé entamé, qui
+    continue de seeder (_must_seed). Une ligne sans id : il n'est déjà plus dans la file.
+    """
+    titre = records[0].get("title") or dl
+    seeder = _must_seed(t)
+    en_file = bool(records[0].get("id"))
+    retrait = "retiré de la file en liste noire, " if en_file else ""
+    details = f"{constat} → {retrait}" + (
+        "en corbeille, où il continue de seeder" if seeder else "en corbeille, arrêté")
+    verdict.update(decision="wrong-work", reason=details)
+    if _assist_seen(dl, "wrong-work", dry):
+        return verdict, False
+    if not dry:
+        if not seeder:
+            _qbit_post("stop", {"hashes": dl})  # tout de suite : il ne télécharge plus rien
+        if en_file:
+            _arr_request("DELETE", url, cle, f"queue/{records[0]['id']}",
+                         params={"removeFromClient": "false", "blocklist": "true", "skipRedownload": "true"})
+        if not _assist_trash(t, arreter=not seeder):
+            details = (f"{constat} → {retrait}laissé dans sa catégorie{'' if seeder else ', arrêté'} : "
+                       "son dossier est aussi celui d'un autre torrent")
+            verdict["reason"] = details
+    _assist_record(dl, arr, titre, "wrong-work", details, dry, 2)
+    _assist_log(2, "✓", arr, titre, details, dry)
     return verdict, True
 
 
@@ -4876,7 +4939,8 @@ def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
     par un pack complet trouvé dans Prowlarr : le complet est ajouté d'abord, puis
     le partiel est blacklisté (sans suppression ni nouvelle recherche) et part en
     corbeille, arrêté. Sans pack complet, le partiel repart : mieux vaut une
-    demi-saison que rien.
+    demi-saison que rien. Avant tout, le détrompeur : un pack d'une autre œuvre du
+    même titre est retiré (_pack_wrong_work), même si aucun épisode n'est attendu.
     """
     dry_run = IMPORT_ASSIST_PACK_DRY_RUN if dry_run is None else dry_run
     dl = dl.lower()
@@ -4908,13 +4972,24 @@ def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
     episodes = [e for e in _arr_request("GET", url, cle, "episode", params={"seriesId": serie_id}) or []
                 if e.get("seasonNumber") == saison]
     voulus = _episodes_wanted(episodes)
-    if not voulus:
-        return fin("pack-ok", "aucun épisode manquant dans la saison", "✓")
     lecture = not IMPORT_ASSIST_LECTURE_DRY_RUN
     lectures: dict[Any, Any] = {}
-    titres = _id_titres("sonarr", serie, {})
-    couverts = _pack_coverage(url, cle, serie_id, saison, episodes, noms, propre=lecture, cache=lectures,
-                              tailles=dict(fichiers), titres=titres) & voulus
+    contexte: dict[str, Any] = {}
+    titres = _id_titres("sonarr", serie, contexte)
+    # Détrompeur : un pack d'une autre œuvre du même titre ne reste pas, même en upgrade.
+    detrompe = _detrompeur("sonarr", serie, [titre, t.get("name") or ""], contexte, videos=noms,
+                           publie=_grab_publie(url, cle, dl))
+    couverture: set[int] = set()
+    if voulus or detrompe.sens == "ambigu":
+        couverture = _pack_coverage(url, cle, serie_id, saison, episodes, noms, propre=lecture, cache=lectures,
+                                    tailles=dict(fichiers), titres=titres)
+    if detrompe.sens == "autre" or (detrompe.sens == "ambigu" and not couverture):
+        mauvais = _pack_wrong_work(url, cle, serie_id, saison, dl, titre, t, detrompe, couverture, dry_run)
+        if mauvais is not None:
+            return fin(*mauvais)
+    if not voulus:
+        return fin("pack-ok", "aucun épisode manquant dans la saison", "✓")
+    couverts = couverture & voulus
     # Lecture propre en simulation : ce qu'elle aurait lu, quand elle aurait lu autre chose.
     note = ""
     if not lecture:
@@ -4951,7 +5026,8 @@ def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
         _assist_record(dl, "sonarr", titre, "pack-stopped", resume, False, 4)
     try:
         with _pack_slots:
-            cand, ecartes = _pack_candidate(url, cle, serie, saison, episodes, voulus, ref, profil, {dl}, propre=lecture)
+            cand, ecartes = _pack_candidate(url, cle, serie, saison, episodes, voulus, ref, profil, {dl}, propre=lecture,
+                                            ctx=contexte)
         if cand is None:
             if arrete:
                 _qbit_post("start", {"hashes": dl})
@@ -4996,6 +5072,46 @@ def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
     if not _assist_trash(t):
         details += " (laissé arrêté dans sa catégorie : son dossier est aussi celui d'un autre torrent)"
     return fin("pack-replace", details, "✓")
+
+
+def _pack_wrong_work(url: str, cle: str, serie_id: int, saison: int, dl: str, titre: str, t: dict[str, Any],
+                     detrompe: _Verdict, couverture: set[int], dry_run: bool) -> tuple[str, str, str] | None:
+    """
+    Règle 4 au grab, détrompeur : le pack est d'une autre œuvre du même titre s'il en
+    nomme une (« autre »), ou si rien ne les distingue (« ambigu ») et qu'aucune de ses
+    vidéos ne se lit comme un épisode de la saison : il ne sert à rien pour elle. Le 2
+    décembre 2026, deux packs du remake de Kenshin ont été arrêtés à 0/27 et 0/35, puis
+    relancés. Un tel pack sort de la file de Sonarr en liste noire, pour cette série
+    seulement : la même release reste à prendre pour l'autre œuvre, et Sonarr ne la
+    reprend pas à sa prochaine recherche. Aucune recherche n'est relancée. Il part en
+    corbeille, arrêté, sauf un privé entamé (hit-and-run). Rend (décision, compte rendu,
+    signe) pour la règle ; None en simulation du détrompeur, qui journalise à part ce
+    retrait et laisse la règle décider.
+    """
+    lus = (f"{len(couverture)} épisode(s) de la saison {saison} lu(s) dans ses vidéos" if couverture
+           else f"aucun épisode de la saison {saison} lu dans ses vidéos")
+    details = f"{detrompe.raison} ; {lus} : pack d'une autre œuvre"
+    serait = f"{details} → serait retiré de la file en liste noire, et mis en corbeille"
+    if IMPORT_ASSIST_DETROMPEUR_DRY_RUN:
+        _detrompe_note(dl, "sonarr", titre, 4, serait)
+        return None
+    if dry_run:
+        return "pack-wrong", serait, "⚠"
+    seeder = _must_seed(_qbit_info(dl) or t)
+    if not seeder:
+        _qbit_post("stop", {"hashes": dl})  # tout de suite : il ne télécharge plus rien
+    try:
+        retire = _sonarr_blocklist(url, cle, serie_id, dl)
+        details += " → " + ("retiré de la file en liste noire" if retire else "absent de la file Sonarr")
+    except Exception as e:
+        details += f" → sortie de la file Sonarr impossible ({e})"
+        log.error("  ⚠ [%s] [sonarr] %s : sortie de la file impossible (%s)", _regle(4), titre, e)
+    if _assist_trash(t, arreter=not seeder):
+        details += ", en corbeille" + ("" if seeder else ", arrêté")
+    else:
+        details += (", laissé dans sa catégorie" + ("" if seeder else ", arrêté")
+                    + " : son dossier est aussi celui d'un autre torrent")
+    return "pack-wrong", details, "✓"
 
 
 def _pack_after_import(
@@ -6100,6 +6216,8 @@ def _pack_choice(
         titres_admis |= _series_titles(url, cle, serie, saison, [])
     candidats: list[tuple[int, int, int, dict[str, Any], str, bool]] = []
     autres_titres: set[str] = set()
+    detrompeur = not IMPORT_ASSIST_DETROMPEUR_DRY_RUN
+    detrompees: list[str] = []  # écartées par le détrompeur
     multi: dict[Any, list[int]] | None = None  # lus au premier titre MULTi
     for r in resultats:
         titre = r.get("title") or ""
@@ -6134,6 +6252,18 @@ def _pack_choice(
         if titres_admis and _series_title_key(titre_serie) not in titres_admis:
             autres_titres.add(titre_serie)
             continue
+        # Détrompeur : au nom seul, une autre œuvre est écartée. Une release ambiguë, ou dont
+        # aucun titre de la série ne se lit, attend la lecture du nom de son torrent et de
+        # ses vidéos, plus bas.
+        v = _detrompeur("sonarr", serie, [titre], ctx, publie=r.get("publishDate"))
+        if v.sens == "inconnu" and detrompeur:
+            return None, [v.raison]
+        if v.sens == "autre":
+            if detrompeur:
+                detrompees.append(f"{titre} : {v.raison}")
+                continue
+            _detrompe_note(f"detrompeur:{(r.get('infoHash') or titre).lower()[:120]}", "sonarr", titre, 4,
+                           f"{v.raison} → release écartée des packs de {serie.get('title')} S{saison:02d}")
         lu_sous = nom or titre
         if multi is None and _MULTI_ARR.search(lu_sous):
             multi = _indexers_multi(url, cle)["prowlarr"]
@@ -6151,6 +6281,7 @@ def _pack_choice(
     ecartes: list[str] = []
     if autres_titres:
         ecartes.append("sous un autre titre : " + ", ".join(sorted(autres_titres)[:3]))
+    ecartes += detrompees[:2]
     if not candidats:
         quoi = "aucune release du titre seul" if titres_seuls else "aucun pack de la saison"
         return None, [f"{quoi} à la hauteur dans Prowlarr"] + ecartes
@@ -6177,6 +6308,16 @@ def _pack_choice(
             if len(noms) > _PACK_MAX_FILES:
                 ecartes.append(f"{titre} : {len(noms)} vidéos, trop pour être analysées")
                 continue
+            # Détrompeur, avec les vidéos : le pack doit être de cette série.
+            v = _detrompeur("sonarr", serie, [titre, meta.get("name") or ""], ctx, videos=noms,
+                            publie=r.get("publishDate"))
+            if v.sens != "oeuvre":
+                if detrompeur:
+                    ecartes.append(f"{titre} : {v.raison}")
+                    continue
+                if v.sens != "inconnu":
+                    _detrompe_note(f"detrompeur:{meta['hash']}", "sonarr", titre, 4,
+                                   f"{v.raison} → pack écarté pour {serie.get('title')} S{saison:02d}")
             par_fichier = _pack_file_episodes(url, cle, serie["id"], saison, episodes, noms, propre=propre,
                                               toutes=toutes, cache=lectures, tailles=dict(meta["files"]),
                                               titres=titres)
@@ -6529,6 +6670,828 @@ def _pack_replacement(h: str, colonne: str = "new_hash") -> sqlite3.Row | None:
             return conn.execute(
                 f"SELECT * FROM pack_replace WHERE {colonne} = ? ORDER BY id DESC LIMIT 1", (h.lower(),)
             ).fetchone()
+
+
+# ── Détrompeur : une release désigne-t-elle ce média, ou une autre œuvre du même titre ? ──
+#
+# L'*arr rattache une release à un média par son titre seul. Le titre d'un remake (Kenshin
+# 2023, Ranma 2024), d'un film du même nom (Ninja Scroll) ou d'une série qui l'allonge
+# (« Monster: The Jeffrey Dahmer Story », où l'on lit « Monster ») lui convient aussi. En
+# novembre 2026, un pack de Dahmer a écrasé l'anime Monster. Le 2 décembre, la règle 4 a
+# relancé deux packs du remake de Kenshin, qu'elle avait arrêtés à 0 épisode sur 27 et sur
+# 35 de la série de 1996 : rien de faux n'a été importé, mais rien ne l'empêchait.
+#
+# À l'inverse, TVDB, que suit Sonarr, range parfois sous une seule série ce que TMDB
+# sépare : Pokémon Horizons y est une saison de Pokémon. Une release de ces parties est
+# bien du média (_trier_oeuvres).
+#
+# Le détrompeur cherche dans TMDB, par Seerr, les autres œuvres qui portent un titre du
+# média (_homonymes), puis lit chaque nom de release (_detrompeur). Une œuvre dont le
+# titre couvre plus de mots du nom que tout titre du média est celle que le nom désigne
+# (« Monster: The Jeffrey Dahmer Story »). À titre égal, ce qui les distingue décide :
+# l'année, la date de publication, des épisodes ou une saison plutôt qu'un film, un numéro
+# ou une saison que l'autre n'atteint pas (« One Piece - 1155 » face à la série de 2023),
+# les titres exacts des épisodes. Face à un film, l'année exacte du média l'emporte sur
+# la sienne, un an plus tôt ou plus tard (« Teddy.2020 » face à un autre Teddy, de
+# 2021). Sinon, la release est ambiguë. À titre égal, un homonyme ancien et presque
+# inconnu ne fait pas douter : le « Monster » coréen de 2016 (8 votes TMDB) face à
+# l'anime (886). Une année qui n'est ni celle du média, ni celle d'une autre œuvre
+# connue, fait douter sans condamner : un nom se trompe parfois d'année (« Interstella
+# 5555 (2001) », l'album).
+#
+# Verdicts : « oeuvre » (ce média), « autre » (une autre œuvre), « ambigu » (rien ne les
+# départage), « rien » (aucun titre du média dans le nom), « inconnu » (Seerr ne répond pas).
+
+# Les homonymes d'un média, et les fiches TMDB lues, sont gardés tant que ça.
+_HOMONYMES_DUREE = 24 * 3600
+# Titres du média cherchés au plus, chacun en français et en anglais.
+_HOMONYMES_REQUETES = 3
+# Une release publiée plus tôt que ça avant la sortie d'une œuvre n'en est pas : marge
+# des fuites et des avant-premières. Pour le média lui-même, un an : sa date dans l'*arr
+# peut être celle d'une autre sortie que la première.
+_DETROMPEUR_AVANCE = 30 * 86400
+_DETROMPEUR_AVANCE_MEDIA = 365 * 86400
+# Une date de publication plus ancienne est une date par défaut d'indexeur (1995-01-01).
+_DETROMPEUR_PUBLIE_MIN = 788918400
+# À titre égal, un homonyme sorti depuis plus de tant, et qui a moins de cette part des
+# votes TMDB du média, est ignoré : ses releases sont rares. Un homonyme récent compte
+# toujours : ses releases viennent avant ses votes.
+_DETROMPEUR_RECENT = 3 * 365 * 86400
+_DETROMPEUR_PART_VOTES = 0.1
+# Une série encore en production peut ajouter une saison à son total d'épisodes.
+_DETROMPEUR_A_VENIR = 13
+# Les parties d'un film, pas des épisodes : « CD1 », « Disc 2 », « Part 1 », « Vol. 2 ».
+_DETROMPEUR_PARTIES = re.compile(r"(?<![a-z])(?:cd|dis[ck]|disque|part|partie|vol(?:ume)?)[\s._-]*\d",
+                                 re.IGNORECASE)
+# Un numéro absolu de quatre chiffres (« One.Piece.E1063 ») : _LECTURE_MARQUE s'arrête à
+# trois. Rien de collé après : « [E1234ABC] » est une somme de contrôle.
+_DETROMPEUR_ABSOLU = re.compile(r"(?<![a-z0-9])(?:[eé]pisode|ep|e)[\s._-]*(\d{4})(?![0-9a-z])", re.IGNORECASE)
+# Une résolution écrite sans son « p » (« Titre.1080.WEB ») n'est pas un numéro sans marque
+# (_numero_apres_titre). L'épisode 1080 de One Piece reste donc à lire autrement.
+_DETROMPEUR_RESOLUTIONS = frozenset({"1080", "2160"})
+# Lettres seules qui ne distinguent pas un titre : articles et liaisons d'une lettre
+# (« A Quiet Place », « Y tu mamá también », « O Brother », « Romeo e Giulietta »).
+_DETROMPEUR_LETTRES_VIDES = frozenset({"a", "e", "o", "u", "y"})
+
+
+class _Oeuvre(NamedTuple):
+    """Une œuvre de TMDB, telle que la recherche de Seerr la donne."""
+    type: str  # « movie » ou « tv »
+    id: int
+    nom: str
+    date: str  # AAAA-MM-JJ de sa sortie, ou de sa première diffusion ; « » si inconnue
+    titres: tuple[str, ...]  # en français, en anglais, d'origine
+    votes: int
+
+
+class _Verdict(NamedTuple):
+    """Le jugement du détrompeur sur une release (voir plus haut)."""
+    sens: str  # « oeuvre », « autre », « ambigu », « rien » ou « inconnu »
+    raison: str
+
+
+class _Lecture(NamedTuple):
+    """Un titre lu dans un nom (_lire_titres)."""
+    precision: int  # mots utiles du nom que le titre couvre, et ses lettres seules (_lettres_titre)
+    annees: tuple[int, ...]  # les années du nom, hors du titre lu
+    allonge: str = ""  # le titre lu et les mots qui l'allongent (_titre_allonge) ; « » sans
+    annees_titre: tuple[int, ...] = ()  # les années lues comme mots du titre : « What If 2021 », alias de Sonarr
+
+
+class _Homonymes(NamedTuple):
+    """Ce que Seerr dit des autres œuvres du même titre qu'un média (_trier_oeuvres)."""
+    oeuvres: list[_Oeuvre]  # les autres œuvres
+    votes: int | None  # les votes TMDB du média ; None s'il n'est pas parmi les résultats
+    parties: tuple[str, ...]  # les titres des œuvres de TMDB que Sonarr range sous la série
+
+
+# (arr, tmdb du média) → (lus à, homonymes) ; (arr, tmdb du média, titre allongé) → (lus à, homonymes) ;
+# route Seerr → (lue à, fiche, ou le refus de Seerr : une saison qui n'existe pas n'est pas redemandée).
+_homonymes_cache: dict[tuple[str, Any], tuple[float, _Homonymes]] = {}
+_homonymes_noms: dict[tuple[str, Any, str], tuple[float, _Homonymes]] = {}
+_seerr_fiches: dict[str, tuple[float, Any]] = {}
+
+
+def _seerr_search(requete: str, langue: str) -> list[dict[str, Any]]:
+    """
+    Films et séries que Seerr (TMDB) trouve pour ce texte, première page. La requête est
+    encodée en %20 : Seerr refuse le « + » que requests met pour une espace.
+    """
+    r = requests.get(f"{SEERR_URL}/api/v1/search?query={quote(requete, safe='')}&page=1&language={langue}",
+                     headers={"X-Api-Key": SEERR_API_KEY}, timeout=60)
+    r.raise_for_status()
+    return [x for x in (r.json() or {}).get("results") or [] if x.get("mediaType") in ("movie", "tv")]
+
+
+def _seerr_garde(route: str) -> dict[str, Any]:
+    """
+    Une fiche de Seerr en anglais (« tv/123 », « tv/123/season/1 »), gardée _HOMONYMES_DUREE,
+    comme son refus (4xx). Une panne (5xx, réseau) n'est pas gardée.
+    """
+    garde = _seerr_fiches.get(route)
+    if garde and time.time() - garde[0] < _HOMONYMES_DUREE:
+        if isinstance(garde[1], Exception):
+            raise garde[1]
+        return garde[1]
+    try:
+        fiche = _seerr_get(route, language="en") or {}
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code < 500:
+            _seerr_fiches[route] = (time.time(), e)
+        raise
+    _seerr_fiches[route] = (time.time(), fiche)
+    return fiche
+
+
+def _date_epoch(valeur: Any) -> float:
+    """Une date (« 2023-07-07 », ISO 8601, ou des secondes) en secondes UTC ; 0 si absente ou illisible."""
+    if isinstance(valeur, (int, float)) and not isinstance(valeur, bool):
+        return float(valeur) if valeur > 0 else 0.0
+    try:
+        return (datetime.strptime(str(valeur or "")[:10], "%Y-%m-%d") - datetime(1970, 1, 1)).total_seconds()
+    except ValueError:
+        return 0.0
+
+
+def _jour(secondes: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(secondes))
+
+
+def _cle_titre(titre: str) -> str:
+    """
+    Un titre comparable d'une écriture à l'autre : ses mots utiles collés, sans année ni
+    ponctuation. « Ranma ½ », « Ranma 1/2 » et « Ranma1/2 » donnent tous « ranma12 ».
+    """
+    return "".join(_id_forme(m) for m in _id_utiles(_id_mots(re.sub(r"\(\d{4}\)", " ", titre or ""))))
+
+
+def _titres_canoniques(arr: str, media: dict[str, Any], ctx: dict[str, Any]) -> list[str]:
+    """
+    Les titres propres du média : celui de l'*arr, son titre d'origine, ceux de Seerr (TMDB)
+    en français et en anglais. Pas ses titres alternatifs : un alias peut être le titre
+    d'une autre œuvre (« Rurouni Kenshin », alias du remake de 2023 dans Sonarr).
+    """
+    titres = [media.get("title"), media.get("originalTitle")]
+    tmdb = media.get("tmdbId")
+    if tmdb and SEERR_URL and SEERR_API_KEY:
+        _id_titres(arr, media, ctx)  # lit les titres de Seerr, gardés dans ctx
+        titres += (ctx.get("titres_seerr") or {}).get((arr, tmdb)) or []
+    return list(dict.fromkeys(t for t in titres if t))
+
+
+def _titres_alias(media: dict[str, Any]) -> list[str]:
+    return [a.get("title") for a in media.get("alternateTitles") or [] if a.get("title")]
+
+
+def _seerr_oeuvres(requetes: Iterable[str], langues: tuple[str, ...],
+                   pour: Any) -> dict[tuple[str, Any], dict[str, Any]] | None:
+    """
+    Les films et séries que Seerr trouve pour ces textes, première page de chaque recherche,
+    réunis par œuvre avec leurs titres dans chaque langue. None s'il ne répond pas ; une
+    recherche qu'il refuse (4xx) est passée.
+    """
+    trouvees: dict[tuple[str, Any], dict[str, Any]] = {}
+    for requete in requetes:
+        for langue in langues:
+            try:
+                resultats = _seerr_search(requete, langue)
+            except requests.HTTPError as e:
+                if e.response is not None and e.response.status_code < 500:
+                    log.warning("  Recherche Seerr « %s » refusée (%s)", requete, e)
+                    continue
+                log.warning("  Homonymes de %s inconnus : Seerr ne répond pas (%s)", pour, e)
+                return None
+            except Exception as e:
+                log.warning("  Homonymes de %s inconnus : Seerr ne répond pas (%s)", pour, e)
+                return None
+            for r in resultats:
+                o = trouvees.setdefault((r["mediaType"], r.get("id")), {"r": r, "titres": []})
+                o["titres"] += [r.get("title") or r.get("name"), r.get("originalTitle") or r.get("originalName")]
+                if langue == "en":
+                    o["r"] = r  # le nom anglais, pour les comptes rendus
+    return trouvees
+
+
+# Un tiret entre deux espaces sépare, dans un titre de TMDB, ce qui précède le nom que les
+# releases donnent souvent à l'œuvre : « DAHMER - Monster: The Jeffrey Dahmer Story ».
+_DETROMPEUR_TIRET = re.compile(r"\s[-–—]\s")
+
+
+def _titres_tmdb(titres: Iterable[str]) -> tuple[str, ...]:
+    """
+    Les titres d'une œuvre de TMDB, et la fin de ceux qui ont un tiret si elle a deux mots
+    utiles au moins : « Monster.The.Jeffrey.Dahmer.Story.S01 » nomme ainsi « DAHMER -
+    Monster: The Jeffrey Dahmer Story ». Pas le début : souvent un mot seul, ou le nom
+    d'une franchise que portent d'autres œuvres.
+    """
+    tous: list[str] = []
+    for t in titres:
+        if not t:
+            continue
+        tous.append(t)
+        morceaux = _DETROMPEUR_TIRET.split(t, maxsplit=1)
+        if len(morceaux) == 2 and len(_id_utiles(_id_mots(morceaux[1]))) >= 2:
+            tous.append(morceaux[1].strip())
+    return tuple(dict.fromkeys(tous))
+
+
+def _tvdb_de(ident: Any) -> Any:
+    """
+    L'identifiant TVDB d'une série de TMDB, d'après sa fiche dans Seerr ; None si elle n'en
+    a pas, ou si Seerr refuse la fiche (4xx). Une panne de Seerr remonte.
+    """
+    try:
+        fiche = _seerr_garde(f"tv/{ident}")
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code < 500:
+            return None
+        raise
+    return (fiche.get("externalIds") or {}).get("tvdbId")
+
+
+def _trier_oeuvres(arr: str, media: dict[str, Any], ctx: dict[str, Any],
+                   trouvees: dict[tuple[str, Any], dict[str, Any]]) -> _Homonymes:
+    """
+    Les œuvres trouvées (_seerr_oeuvres), sans le média lui-même, ni une œuvre de l'autre
+    type, du même titre, sortie à un an près : la même, éditée en OAV et en film (Blood
+    Reign, Ninja Resurrection).
+
+    Ni, pour une série, une partie de la série : Sonarr suit TVDB, qui range parfois sous
+    une seule série ce que TMDB sépare. « Pokémon Horizons » est la saison 20 de Pokémon
+    pour TVDB, Dahmer et Lizzie Borden des saisons de l'anthologie Monster. Une série de
+    TMDB en est une partie si l'un des titres alternatifs du média dans Sonarr est l'un des
+    siens (ou ce qui précède ou suit son tiret), à l'année de ce titre s'il en porte une, et
+    si sa fiche ne la rattache pas à une autre série de TVDB. Pas un titre alternatif qui
+    n'est qu'un titre propre du média, ou son début : « The Office », pour « The Office
+    (US) », est aussi le titre de la série anglaise, que TMDB ne rattache pas toujours à
+    TVDB. « Rurouni Kenshin », alias du remake de 2023, est celui de la série de 1996 : TVDB
+    les distingue. Les titres de ces parties sont rendus à part : ce sont ceux du média.
+    Une panne de Seerr remonte.
+    """
+    tmdb = media.get("tmdbId")
+    tvdb = media.get("tvdbId")
+    type_media = "movie" if arr == "radarr" else "tv"
+    annee = int(media.get("year") or 0)
+    propres = {_cle_titre(t) for t in _titres_canoniques(arr, media, ctx)} - {""}
+    cles_media = propres | ({_cle_titre(t) for t in _titres_alias(media)} - {""})
+    # Les titres alternatifs qui peuvent nommer une partie de la série : (clé, année du titre ou None).
+    parties_alias: list[tuple[str, int | None]] = []
+    if type_media == "tv":
+        for t in _titres_alias(media):
+            cle_t = _cle_titre(t)
+            if cle_t and not any(p.startswith(cle_t) for p in propres) and _id_ecriture_latine(t):
+                m = re.search(r"\((\d{4})\)", t)
+                parties_alias.append((cle_t, int(m.group(1)) if m else None))
+    votes: int | None = None
+    oeuvres: list[_Oeuvre] = []
+    parties: list[str] = []
+    for (type_, ident), o in trouvees.items():
+        r = o["r"]
+        titres = _titres_tmdb(o["titres"])
+        date = str((r.get("releaseDate") if type_ == "movie" else r.get("firstAirDate")) or "")[:10]
+        an = int(date[:4]) if date[:4].isdigit() else 0
+        cles_h = {_cle_titre(t) for t in titres} - {""}
+        meme_titre = bool(cles_media & cles_h)
+        proche = bool(an and annee and abs(an - annee) <= 1)
+        if type_ == type_media and (ident == tmdb if tmdb else meme_titre and proche):
+            votes = int(r.get("voteCount") or 0)
+            continue
+        if type_ != type_media and meme_titre and proche:
+            continue
+        if type_ == "tv" and parties_alias:
+            cles_parties = cles_h | {_cle_titre(m) for t in titres for m in _DETROMPEUR_TIRET.split(t)}
+            if (any(c in cles_parties and (a is None or not an or abs(a - an) <= 1) for c, a in parties_alias)
+                    and (tvdb_h := _tvdb_de(ident)) in (None, tvdb)):
+                log.debug("  %s : partie de %s pour TVDB (%s)", r.get("name"), media.get("title"), tvdb_h)
+                parties += titres
+                continue
+        oeuvres.append(_Oeuvre(type_, ident, r.get("title") or r.get("name") or "?", date, titres,
+                               int(r.get("voteCount") or 0)))
+    return _Homonymes(oeuvres, votes, tuple(dict.fromkeys(parties)))
+
+
+def _homonymes(arr: str, media: dict[str, Any], ctx: dict[str, Any]) -> _Homonymes | None:
+    """
+    Les autres œuvres de TMDB qui portent un titre du média (_trier_oeuvres). Ses titres en
+    écriture latine, les propres (_titres_canoniques) d'abord, _HOMONYMES_REQUETES au plus,
+    sont cherchés dans Seerr en français et en anglais, première page de chaque recherche.
+    Vide sans Seerr ; None s'il ne répond pas.
+    """
+    if not (SEERR_URL and SEERR_API_KEY):
+        return _Homonymes([], None, ())
+    tmdb = media.get("tmdbId")
+    cache_cle = (arr, tmdb or f"id{media.get('id')}")
+    garde = _homonymes_cache.get(cache_cle)
+    if garde and time.time() - garde[0] < _HOMONYMES_DUREE:
+        return garde[1]
+    # Ses titres propres d'abord, puis ses titres alternatifs : l'un d'eux peut être le titre
+    # d'une autre œuvre. Un titre qui ne fait qu'allonger un titre déjà cherché est passé :
+    # chercher « Pokémon » trouve aussi « Pokémon : la ligue indigo ».
+    requetes: dict[str, str] = {}
+    for t in [*_titres_canoniques(arr, media, ctx), *_titres_alias(media)]:
+        cle_t = _cle_titre(t or "")
+        if t and cle_t and _id_ecriture_latine(t) and not any(cle_t.startswith(k) for k in requetes):
+            requetes[cle_t] = re.sub(r"\s+", " ", re.sub(r"\(\d{4}\)", " ", t)).strip()
+    trouvees = _seerr_oeuvres(list(requetes.values())[:_HOMONYMES_REQUETES], ("fr", "en"), media.get("title"))
+    if trouvees is None:
+        return None
+    try:
+        resultat = _trier_oeuvres(arr, media, ctx, trouvees)
+    except Exception as e:
+        log.warning("  Homonymes de %s inconnus : Seerr ne répond pas (%s)", media.get("title"), e)
+        return None
+    _homonymes_cache[cache_cle] = (time.time(), resultat)
+    return resultat
+
+
+def _homonymes_du_nom(arr: str, media: dict[str, Any], ctx: dict[str, Any], allonge: str) -> _Homonymes | None:
+    """
+    Les œuvres que Seerr trouve pour le titre allongé d'un nom (_titre_allonge), en anglais,
+    première page, triées comme celles du média (_trier_oeuvres). Une œuvre au titre plus
+    long que celui du média n'est pas toujours sur la première page de la recherche de son
+    titre : « Monster » ne donne pas « Dahmer – Monster: The Jeffrey Dahmer Story », dont
+    un pack avait écrasé l'anime Monster en novembre 2026. None si Seerr ne répond pas.
+    """
+    cle = (arr, media.get("tmdbId") or f"id{media.get('id')}", _cle_titre(allonge))
+    garde = _homonymes_noms.get(cle)
+    if garde and time.time() - garde[0] < _HOMONYMES_DUREE:
+        return garde[1]
+    trouvees = _seerr_oeuvres([allonge], ("en",), allonge)
+    if trouvees is None:
+        return None
+    try:
+        resultat = _trier_oeuvres(arr, media, ctx, trouvees)
+    except Exception as e:
+        log.warning("  Œuvres nommées « %s » inconnues : Seerr ne répond pas (%s)", allonge, e)
+        return None
+    _homonymes_noms[cle] = (time.time(), resultat)
+    return resultat
+
+
+def _facons_nom(nom: str) -> list[tuple[list[str], list[str]]]:
+    """
+    Les façons de lire un nom de release ou de vidéo : ses mots, puis, s'il commence par ce
+    qui peut précéder un titre (_PACK_PREFIXE : groupe, saison, année, langues), les mots
+    qui suivent. Chacune avec les mots mis de côté devant, dont les années comptent.
+    """
+    base, ext = os.path.splitext(nom or "")
+    texte = _id_sans_resolution(base if ext.lower() in VIDEO_EXTENSIONS else (nom or ""))
+    facons: list[tuple[list[str], list[str]]] = [([], _id_mots(texte))]
+    reste = texte
+    while (m := _PACK_PREFIXE.match(reste)) and m.end():
+        reste = reste[m.end():]
+    if reste.strip() and reste != texte:
+        facons.append((_id_mots(texte[:len(texte) - len(reste)]), _id_mots(reste)))
+    return facons
+
+
+def _cle_lue(cle: str, mots: list[str]) -> list[int] | None:
+    """
+    Les positions de mots utiles qui se suivent dans la partie titre d'un nom (avant sa
+    suite : _ID_SUITE), et qui, collés, font la clé d'un titre (_cle_titre) ; None sinon.
+    « Ranma 1/2 » se lit ainsi pour « Ranma ½ », que _id_lecture ne voit pas.
+    """
+    fin = next((i for i in range(1, len(mots)) if _ID_SUITE.match(mots[i])), len(mots))
+    for debut in range(fin):
+        colle, pris = "", []
+        for i in range(debut, fin):
+            if not _id_utiles([mots[i]]):
+                if not pris:
+                    break
+                continue
+            colle += _id_forme(mots[i])
+            pris.append(i)
+            if colle == cle:
+                return pris
+            if not cle.startswith(colle):
+                break
+    return None
+
+
+def _lettres_titre(titre: str) -> list[str]:
+    """
+    Les lettres seules d'un titre, telles qu'elles sont comparées (_id_forme), hors articles
+    et liaisons : _id_cherches les ignore, mais le « Z » de « Dragon Ball Z » ou le « V » de
+    « Rocky V » distinguent une œuvre. Les apostrophes sont ôtées d'abord : le « s » de
+    « Marvel's » n'est pas une lettre seule.
+    """
+    mots = _id_mots(_ID_APOSTROPHES.sub("", re.sub(r"\(\d{4}\)", " ", titre or "")))
+    return [_id_forme(m) for m in mots if len(m) == 1 and not m.isdigit() and m not in _DETROMPEUR_LETTRES_VIDES]
+
+
+def _lire_titres(titres: Iterable[str], facons: list[tuple[list[str], list[str]]],
+                 lettres: bool = False) -> _Lecture | None:
+    """
+    La plus précise des lectures de ces titres, en écriture latine, dans un nom
+    (_facons_nom) : un titre en entier, dans l'ordre (_id_lecture), ou ses mots utiles
+    collés (_cle_lue). Les lettres seules du titre (_lettres_titre) comptent si elles sont
+    toutes dans la partie titre du nom. Avec `lettres`, un titre ne se lit pas sans elles :
+    « Dragon Ball Z » n'est pas dans « Dragon.Ball.S01E05 ». None si aucun n'y est.
+    """
+    meilleure: _Lecture | None = None
+    for titre in titres:
+        if not _id_ecriture_latine(titre):
+            continue
+        cle = _cle_titre(titre)
+        seules = _lettres_titre(titre)
+        for tete, mots in facons:
+            lus = [lu[0] for c in _id_cherches(titre) for lu in [_id_lecture(c, mots)] if lu]
+            if cle and (colles := _cle_lue(cle, mots)):
+                lus.append(colles)
+            for pris in lus:
+                fin = next((i for i in range(pris[-1] + 1, len(mots)) if _ID_SUITE.match(mots[i])), len(mots))
+                partie = {_id_forme(m) for m in mots[:fin]}
+                toutes = all(x in partie for x in seules)
+                if lettres and not toutes:
+                    continue
+                precision = len(pris) + (len(seules) if toutes else 0)
+                if meilleure is None or precision > meilleure.precision:
+                    annees = [int(m) for m in tete if _ID_ANNEE.fullmatch(m)]
+                    annees += [int(m) for i, m in enumerate(mots) if i not in pris and _ID_ANNEE.fullmatch(m)]
+                    meilleure = _Lecture(precision, tuple(annees), _titre_allonge(mots, pris),
+                                         tuple(int(mots[i]) for i in pris if _ID_ANNEE.fullmatch(mots[i])))
+    return meilleure
+
+
+# Ce qui, après un titre, dit une édition ou une version, pas une autre œuvre : le titre
+# allongé s'arrête là (« Blade.Runner.The.Final.Cut »).
+_DETROMPEUR_EDITION = frozenset({
+    "extended", "uncut", "unrated", "uncensored", "remastered", "remaster", "restored", "directors", "director",
+    "cut", "edition", "version", "final", "theatrical", "special", "collectors", "collector", "anniversary",
+    "criterion", "redux", "imax", "proper", "repack", "rerip", "internal", "limited", "hybrid", "uhd", "hdr",
+    "dv", "4k", "audio", "subbed", "dubbed", "vostfr", "vost", "custom", "fansub", "batch", "bd", "bdremux"})
+
+
+def _titre_allonge(mots: list[str], pris: list[int]) -> str:
+    """
+    Le titre lu dans un nom (positions `pris`), avec les mots qui le suivent avant un
+    nombre, la suite du nom (_ID_SUITE), un mot de numérotation (_LECTURE_MOTS) ou
+    d'édition, s'il y en a d'utiles : « monster the jeffrey dahmer story » dans
+    « Monster.The.Jeffrey.Dahmer.Story.S01E01 », où se lit « Monster ». « » sinon.
+    """
+    if not pris:
+        return ""
+    fin = pris[-1] + 1
+    while (fin < len(mots) and not mots[fin].isdigit() and not _ID_SUITE.match(mots[fin])
+           and mots[fin] not in _LECTURE_MOTS and mots[fin] not in _DETROMPEUR_EDITION):
+        fin += 1
+    if not _id_utiles(mots[pris[-1] + 1:fin]):
+        return ""
+    return " ".join(mots[pris[0]:fin])
+
+
+def _numero_apres_titre(nom: str, titres: Iterable[str]) -> int:
+    """
+    Le nombre de quatre chiffres qui suit, sans marque, un titre du média lu dans le nom
+    (_id_lecture) : le numéro absolu d'un long anime (« One Piece - 1155 », « One Piece
+    1144 VOSTFR »). Ni une année, ni une résolution sans son « p ». 0 sinon.
+    """
+    mots = _id_mots(_id_sans_resolution(nom))
+    for titre in titres:
+        for cherches in _id_cherches(titre):
+            lu = _id_lecture(cherches, mots)
+            suivant = mots[lu[0][-1] + 1] if lu and lu[0][-1] + 1 < len(mots) else ""
+            if (len(suivant) == 4 and suivant.isdigit() and not _ID_ANNEE.fullmatch(suivant)
+                    and suivant not in _DETROMPEUR_RESOLUTIONS):
+                return int(suivant)
+    return 0
+
+
+def _numerotation(nom: str, titres: list[str], absolus: bool = False) -> tuple[bool, int, int]:
+    """
+    Ce que dit la numérotation d'un nom : des épisodes (« S01E05 », « 1x05 », « Episode 5 »,
+    « E1063 », « OAV 2 », « E01-13 », « 01-13 », « S01 », « Season 1 »), le plus grand numéro d'épisode
+    et la plus grande saison qu'il nomme (0 sans). Les titres du média sont ôtés d'abord :
+    le « 13 » de « Golgo 13 » n'est pas un numéro. Avec `absolus` (une série), le nombre
+    de quatre chiffres qui suit le titre en est un aussi (_numero_apres_titre).
+    """
+    base, ext = os.path.splitext(nom or "")
+    lu_tel_quel = base if ext.lower() in VIDEO_EXTENSIONS else (nom or "")
+    texte = _lecture_sans_titre(_id_sans_resolution(lu_tel_quel), titres)
+    numerotes = [*_LECTURE_SXE.finditer(texte), *_LECTURE_X.finditer(texte)]
+    numeros = [int(m.group(2)) for m in numerotes]
+    saisons = [int(m.group(1)) for m in numerotes] + [int(m.group(1)) for m in _PACK_SAISONS.finditer(texte)]
+    numeros += [int(m.group(1)) for r in (_LECTURE_MARQUE, _DETROMPEUR_ABSOLU) for m in r.finditer(texte)]
+    if absolus:
+        numeros += [n for n in [_numero_apres_titre(lu_tel_quel, titres)] if n]
+    episodes = bool(numeros)
+    for m in _PACK_NUMEROTATION.finditer(texte):
+        episodes = True
+        if re.match(r"s|season|saison", m.group(), re.IGNORECASE):
+            numeros += [int(n) for n in re.findall(r"e(\d{1,3})", m.group(), re.IGNORECASE)]
+        else:
+            numeros += [int(n) for n in re.findall(r"\d{1,3}", m.group())]
+    lu = _lecture_nom(nom, titres)
+    if lu and not lu.seul:
+        episodes = True
+        numeros.append(lu.numero)
+        saisons.append(lu.saison or 0)
+    return episodes, max(numeros, default=0), max(saisons, default=0)
+
+
+def _media_periode(arr: str, media: dict[str, Any]) -> tuple[float, int, int]:
+    """
+    La sortie du média (secondes, 0 si inconnue), et les années où il a paru : celle d'un
+    film ; de la première à la dernière diffusion d'une série, l'an prochain si elle continue.
+    """
+    annee = int(media.get("year") or 0)
+    if arr == "radarr":
+        dates = [d for d in (_date_epoch(media.get(k)) for k in ("inCinemas", "digitalRelease", "physicalRelease"))
+                 if d]
+        sortie = min(dates) if dates else (_date_epoch(f"{annee}-01-01") if annee else 0.0)
+        return sortie, annee, annee
+    sortie = _date_epoch(media.get("firstAired"))
+    debut = annee or (int(_jour(sortie)[:4]) if sortie else 0)
+    derniere = _date_epoch(media.get("lastAired"))
+    fin = int(_jour(derniere)[:4]) if media.get("ended") and derniere else int(time.strftime("%Y")) + 1
+    return sortie, debut, max(fin, debut)
+
+
+def _oeuvre_an(h: _Oeuvre) -> int:
+    return int(h.date[:4]) if h.date[:4].isdigit() else 0
+
+
+def _oeuvre_desc(h: _Oeuvre) -> str:
+    return f"{h.nom} ({h.date[:4] or '?'}, {'film' if h.type == 'movie' else 'série'})"
+
+
+def _oeuvre_fiche(h: _Oeuvre) -> dict[str, Any]:
+    """La fiche TMDB d'une série homonyme ; {} si Seerr ne la donne pas : rien n'en est déduit."""
+    try:
+        return _seerr_garde(f"tv/{h.id}")
+    except Exception as e:
+        log.warning("  Fiche Seerr de %s illisible (%s)", h.nom, e)
+        return {}
+
+
+def _oeuvre_total(h: _Oeuvre) -> int:
+    """Les épisodes d'une série homonyme, une saison de plus si elle est en production ; 0 si on l'ignore."""
+    fiche = _oeuvre_fiche(h)
+    total = int(fiche.get("numberOfEpisodes") or 0)
+    return total + _DETROMPEUR_A_VENIR if total and fiche.get("inProduction") else total
+
+
+def _oeuvre_saisons(h: _Oeuvre) -> int:
+    """
+    Les saisons d'une série homonyme (la dernière, hors spéciaux), une de plus si elle est
+    en production ; 0 si on l'ignore.
+    """
+    fiche = _oeuvre_fiche(h)
+    saisons = [int(s.get("seasonNumber") or 0) for s in fiche.get("seasons") or []
+               if s.get("episodeCount") is None or s.get("episodeCount")]
+    derniere = max(saisons, default=0)
+    return derniere + 1 if derniere and fiche.get("inProduction") else derniere
+
+
+def _hors_periode(h: _Oeuvre, annees: tuple[int, ...]) -> bool:
+    """
+    Aucune de ces années n'est celle de l'homonyme, à un an près : l'année de sa sortie, ou
+    ses années de diffusion, jusqu'à l'an prochain s'il continue ou si on l'ignore.
+    """
+    an = _oeuvre_an(h)
+    if not (an and annees):
+        return False
+    fin = an
+    if h.type == "tv" and max(annees) > an + 1:
+        fiche = _oeuvre_fiche(h)
+        derniere = str(fiche.get("lastAirDate") or "")[:4]
+        fin = (int(derniere) if fiche.get("status") in ("Ended", "Canceled") and derniere.isdigit()
+               else int(time.strftime("%Y")) + 1)
+    return not any(an - 1 <= a <= max(fin, an) + 1 for a in annees)
+
+
+def _homonyme_compte(h: _Oeuvre, votes_media: int | None, reference: float) -> bool:
+    """
+    À titre égal, cet homonyme fait-il douter ? Oui s'il est récent, ou assez connu
+    (_DETROMPEUR_RECENT). Sans date, il n'est pas encore sorti, ou si peu connu que TMDB
+    l'ignore : seuls ses votes comptent (« High Noon », sans date ni vote, face au film de 1952).
+    """
+    sortie = _date_epoch(h.date)
+    if votes_media is None or (sortie and reference - sortie < _DETROMPEUR_RECENT):
+        return True
+    return h.votes >= _DETROMPEUR_PART_VOTES * votes_media
+
+
+def _cles_titres(titres: Iterable[str | None]) -> set[str]:
+    """Des titres d'épisodes comparables (_titre_cle), avec et sans leur article, assez longs pour prouver."""
+    return {k for t in titres if t for x in (t, _LECTURE_ARTICLE.sub("", t)) for k in [_titre_cle(x)]
+            if len(k) >= _TITRES_LONGUEUR_MIN}
+
+
+def _suit_un_titre(reste: str, cles: set[str]) -> bool:
+    """L'un de ces titres d'épisodes (_cles_titres) ouvre `reste`, comme pour _titre_suit."""
+    debut = re.sub(r"^[\s._-]+", "", reste or "")
+    lus = {_titre_cle(x) for x in (debut, _LECTURE_ARTICLE.sub("", debut))}
+    lus |= {_TITRES_TETE_RE.sub("", x) for x in lus}
+    return any(x.startswith(k) for k in cles for x in lus)
+
+
+def _series_episodes(serie_id: int, ctx: dict[str, Any]) -> list[dict[str, Any]]:
+    """Les épisodes d'une série de Sonarr, lus une fois par passage."""
+    garde = ctx.setdefault("detrompeur_episodes", {})
+    if serie_id not in garde:
+        url, cle = _arr_conf("sonarr")
+        garde[serie_id] = _arr_request("GET", url, cle, "episode", params={"seriesId": serie_id}) or []
+    return garde[serie_id]
+
+
+def _oeuvre_titres_episodes(h: _Oeuvre, saisons: set[int], ctx: dict[str, Any]) -> set[str] | None:
+    """
+    Les titres d'épisodes d'une série homonyme (_cles_titres) : ceux de Sonarr si elle y
+    est, sinon ceux de TMDB pour ces saisons. None si on ne peut pas les lire.
+    """
+    try:
+        if "series_par_tmdb" not in ctx:
+            url, cle = _arr_conf("sonarr")
+            ctx["series_par_tmdb"] = {s["tmdbId"]: s["id"] for s in _arr_request("GET", url, cle, "series") or []
+                                      if s.get("tmdbId")}
+        serie_id = ctx["series_par_tmdb"].get(h.id)
+        if serie_id:
+            return _cles_titres(e.get("title") for e in _series_episodes(serie_id, ctx))
+    except Exception as e:
+        log.warning("  Épisodes Sonarr de %s illisibles (%s)", h.nom, e)
+        return None
+    titres: list[str | None] = []
+    lues = 0
+    for s in sorted(saisons):
+        try:
+            titres += [e.get("name") for e in _seerr_garde(f"tv/{h.id}/season/{s}").get("episodes") or []]
+            lues += 1
+        except Exception as e:
+            log.warning("  Saison %d de %s illisible dans Seerr (%s)", s, h.nom, e)
+    return _cles_titres(titres) if lues else None
+
+
+def _detrompeur(arr: str, media: dict[str, Any], noms: Iterable[str], ctx: dict[str, Any], *,
+                videos: Iterable[str] = (), publie: Any = None) -> _Verdict:
+    """
+    Les noms d'une release (son titre, celui de son torrent) désignent-ils ce média (sa
+    fiche dans l'*arr), ou une autre œuvre du même titre ? Voir plus haut. Chaque nom est
+    jugé seul ; ses vidéos (`videos`, chemins) et sa date de publication (`publie`) valent
+    pour tous. Une autre œuvre nommée l'emporte, puis un nom que Seerr n'a pas pu juger,
+    puis ce média, puis le doute.
+
+    Le nom doit lire un titre du média, alias compris, et ne pas être publié plus d'un an
+    avant sa sortie. Une année du nom qui n'est pas celle du média, à un an près, est
+    celle d'une autre œuvre du même titre ; sinon, elle fait douter. Un homonyme compte
+    s'il se lit aussi dans le nom, ses lettres seules comprises (« Dragon Ball Z »), sur au
+    moins autant de mots que les titres propres du média (_titres_canoniques, et ceux des
+    œuvres que Sonarr range sous la série) : un alias peut être son titre. Ancien, ou sans
+    date, et presque inconnu, il ne compte que si le nom porte son année. Le nom d'une
+    release de série qui allonge le titre du média (« Monster The Jeffrey Dahmer Story »)
+    est aussi cherché tel quel. Un homonyme est écarté s'il est un film et que la release
+    a des épisodes ou une saison, s'il est sorti après la publication, si l'année du nom
+    est celle du média et pas la sienne (exactement celle du média suffit face à un
+    film), ou n'est pas des siennes, si la release va au-delà de son nombre d'épisodes
+    (le nombre de quatre chiffres qui suit le titre d'une série en est un : « One Piece -
+    1155 ») ou de saisons, ou si les vidéos portent les titres exacts des épisodes du
+    média (au moins _TITRES_PART_MIN d'entre elles) et aucun des siens.
+    """
+    noms = list(dict.fromkeys(n for n in noms if n))
+    homonymes = _homonymes(arr, media, ctx)
+    if homonymes is None:
+        return _Verdict("inconnu", "Seerr ne répond pas : les autres œuvres du même titre sont inconnues")
+    oeuvres, votes, parties = homonymes
+    titres = [t for t in dict.fromkeys([*_id_titres(arr, media, ctx), *parties]) if _id_ecriture_latine(t)]
+    propres = [t for t in dict.fromkeys([*_titres_canoniques(arr, media, ctx), *parties]) if _id_ecriture_latine(t)]
+    nom_media = f"{media.get('title') or '?'} ({media.get('year') or '?'})"
+    sortie, debut, fin = _media_periode(arr, media)
+    publie_le = _date_epoch(publie)
+    if publie_le < _DETROMPEUR_PUBLIE_MIN:
+        publie_le = 0.0
+    serie = arr == "sonarr"
+    videos = list(videos)
+    lues = [lu for v in videos if not _DETROMPEUR_PARTIES.search(os.path.basename(v))
+            for lu in [_lecture_nom(v, titres)] if lu]
+    episodes_videos = serie and len({(lu.saison, lu.numero) for lu in lues}) > 1
+    numero_videos = max((lu.numero for lu in lues), default=0)
+    saison_videos = max((lu.saison or 0 for lu in lues), default=0)
+    textes_videos = [os.path.splitext(os.path.basename(v))[0] for v in videos]
+
+    def titres_episodes(nom: str, h: _Oeuvre) -> bool:
+        """Les titres exacts des épisodes du média suivent leur « SxxEyy », aucun de ceux de l'homonyme."""
+        numerotes = [(t[m.end():], (int(m.group(1)), int(m.group(2))))
+                     for t in (textes_videos or [nom]) for m in [_TITRES_EPISODE_RE.search(t)] if m]
+        if not numerotes or not media.get("id"):
+            return False
+        try:
+            par_numero = {(e.get("seasonNumber"), e.get("episodeNumber")): e.get("title")
+                          for e in _series_episodes(media["id"], ctx)}
+        except Exception as e:
+            log.warning("  Épisodes Sonarr de %s illisibles (%s)", media.get("title"), e)
+            return False
+        suivis = sum(1 for reste, n in numerotes if _titre_suit(reste, par_numero.get(n)))
+        if suivis < _TITRES_PART_MIN * len(numerotes):
+            return False
+        cles_h = _oeuvre_titres_episodes(h, {n[0] for _, n in numerotes}, ctx)
+        return cles_h is not None and not any(_suit_un_titre(reste, cles_h) for reste, _ in numerotes)
+
+    def juger(nom: str) -> _Verdict:
+        facons = _facons_nom(nom)
+        lu = _lire_titres(titres, facons)
+        if lu is None:
+            return _Verdict("rien", f"aucun titre de {nom_media} dans « {nom} »")
+        if publie_le and sortie and publie_le < sortie - _DETROMPEUR_AVANCE_MEDIA:
+            return _Verdict("autre", f"« {nom} » est publiée le {_jour(publie_le)}, plus d'un an avant la sortie "
+                                     f"de {nom_media} ({_jour(sortie)})")
+        # Une année du nom hors de celles du média : celle d'une autre œuvre du même titre (plus
+        # bas), ou une erreur du nom (« Interstella 5555 (2001) », l'année de l'album).
+        hors = bool(debut and lu.annees) and not any(debut - 1 <= a <= fin + 1 for a in lu.annees)
+        episodes_nom, numero_nom, saison_nom = _numerotation(nom, titres, absolus=serie)
+        episodique = episodes_nom or episodes_videos
+        plus_grand = max(numero_nom, numero_videos)
+        derniere_saison = max(saison_nom, saison_videos)
+        # L'année d'un titre alternatif lu (« What If 2021 ») est aussi celle du média.
+        annees_lues = (*lu.annees, *lu.annees_titre)
+        annee_media = bool(debut) and any(abs(a - debut) <= 1 for a in annees_lues)
+        annee_exacte = bool(debut) and debut in annees_lues
+        # Le titre allongé d'une release de série : une autre série peut le porter.
+        candidates, parties_nom = oeuvres, ()
+        if serie and lu.allonge and SEERR_URL and SEERR_API_KEY:
+            du_nom = _homonymes_du_nom(arr, media, ctx, lu.allonge)
+            if du_nom is None:
+                return _Verdict("inconnu", f"Seerr ne répond pas : les œuvres nommées « {lu.allonge} » sont inconnues")
+            connues = {(h.type, h.id) for h in oeuvres}
+            candidates = oeuvres + [h for h in du_nom.oeuvres if (h.type, h.id) not in connues]
+            parties_nom = du_nom.parties
+        propre = _lire_titres([*propres, *(t for t in parties_nom if _id_ecriture_latine(t))], facons)
+        seuil = propre.precision if propre else 0
+        autres: list[str] = []
+        doutes: list[str] = []
+        ecartees: list[str] = []
+        for h in candidates:
+            lu_h = _lire_titres(h.titres, facons, lettres=True)
+            if lu_h is None or lu_h.precision < seuil:
+                continue
+            plus_precis = lu_h.precision > lu.precision
+            desc, an = _oeuvre_desc(h), _oeuvre_an(h)
+            annee_h = bool(an) and any(abs(a - an) <= 1 for a in (*lu_h.annees, *lu_h.annees_titre))
+            # Un homonyme ancien et presque inconnu ne fait pas douter, sauf si le nom porte son année.
+            if (not plus_precis and not (annee_h and not annee_media)
+                    and not _homonyme_compte(h, votes, publie_le or time.time())):
+                continue
+            if h.type == "movie" and (episodique or derniere_saison):
+                ecartees.append(f"{desc}, un film : la release a des épisodes ou une saison")
+            elif publie_le and h.date and publie_le < _date_epoch(h.date) - _DETROMPEUR_AVANCE:
+                ecartees.append(f"{desc}, sorti après la publication de la release")
+            elif annee_media and lu_h.annees and an and not annee_h:
+                ecartees.append(f"{desc} : l'année de la release est celle de {nom_media}")
+            # Un film homonyme : l'année exacte du média l'emporte sur la sienne à un an près. Pas
+            # une série : son nom peut porter l'année d'une saison (« Utopia.S02.2014 »).
+            elif (h.type == "movie" and annee_exacte and lu_h.annees and an
+                  and an not in (*lu_h.annees, *lu_h.annees_titre)):
+                ecartees.append(f"{desc} : l'année de la release est exactement celle de {nom_media}, pas la sienne")
+            elif _hors_periode(h, lu_h.annees):
+                ecartees.append(f"{desc} : l'année de la release n'est pas la sienne")
+            elif h.type == "tv" and plus_grand and plus_grand > (total := _oeuvre_total(h)) > 0:
+                ecartees.append(f"{desc} : {total} épisodes au plus, la release va jusqu'au {plus_grand}")
+            elif h.type == "tv" and derniere_saison and derniere_saison > (saisons := _oeuvre_saisons(h)) > 0:
+                ecartees.append(f"{desc} : {saisons} saison(s) au plus, la release nomme la saison {derniere_saison}")
+            elif serie and titres_episodes(nom, h):
+                ecartees.append(f"{desc} : les vidéos portent les titres des épisodes de {nom_media}")
+            elif plus_precis:
+                autres.append(f"« {nom} » nomme plus précisément {desc}")
+            elif annee_h and not annee_media:
+                autres.append(f"l'année de « {nom} » est celle de {desc}, pas celle de {nom_media}")
+            else:
+                doutes.append(desc)
+        if autres:
+            return _Verdict("autre", autres[0])
+        if hors:
+            return _Verdict("ambigu", f"« {nom} » porte l'année {lu.annees[0]}, qui n'est ni celle de {nom_media}, "
+                                      "ni celle d'une autre œuvre connue du même titre")
+        if doutes:
+            return _Verdict("ambigu", f"« {nom} » peut aussi désigner {', '.join(doutes[:3])} : rien ne les distingue")
+        return _Verdict("oeuvre", f"« {nom} » désigne {nom_media}"
+                        + (f" ; écarté(s) : {' ; '.join(ecartees[:2])}" if ecartees else ""))
+
+    verdicts = [juger(n) for n in noms]
+    for sens in ("autre", "inconnu", "oeuvre", "ambigu"):
+        trouve = next((v for v in verdicts if v.sens == sens), None)
+        if trouve:
+            return trouve
+    return verdicts[0] if verdicts else _Verdict("rien", f"aucun nom à lire pour {nom_media}")
+
+
+def _detrompe_note(cle: str, arr: str, titre: str, regle: int, details: str) -> None:
+    """En simulation, ce que le détrompeur aurait changé : journalisé à part, une fois par période."""
+    if _assist_seen(cle, "detrompe", True):
+        return
+    _assist_record(cle, arr, titre, "detrompe", details, True, regle)
+    _assist_log(regle, "⚠", arr, titre, f"détrompeur : {details}", True)
+
+
+def _grab_publie(url: str, cle: str, dl: str) -> str:
+    """La date de publication de la release, notée par l'*arr à sa prise ; « » si on ne la trouve pas."""
+    try:
+        rep = _arr_request("GET", url, cle, "history", params={"downloadId": dl.upper(), "pageSize": 50}) or {}
+    except Exception as e:
+        log.warning("  Prise de %s illisible (%s)", dl, e)
+        return ""
+    grabs = [g for g in rep.get("records") or [] if g.get("eventType") == "grabbed"]
+    if not grabs:
+        return ""
+    return (max(grabs, key=lambda g: g.get("date") or "").get("data") or {}).get("publishedDate") or ""
 
 
 # ── Assistant d'import, règle 4 : saisons trouées ───────────────────────────
@@ -6889,6 +7852,15 @@ def _holes_on_disk(url: str, cle: str, serie: dict[str, Any], saison: int, episo
             ranges = _deja_rangees(url, cle, list(chemins.values()), ctx)
             if len(ranges) == len(chemins):
                 continue
+            # Détrompeur : le torrent doit être de cette série, pas d'une autre œuvre du même titre.
+            v = _detrompeur("sonarr", serie, [t.get("name") or ""], ctx, videos=list(chemins),
+                            publie=_torrent_cree(s, t["hash"]))
+            if v.sens != "oeuvre":
+                if not IMPORT_ASSIST_DETROMPEUR_DRY_RUN:
+                    continue
+                if v.sens != "inconnu":
+                    _detrompe_note(f"detrompeur:{t['hash']}", "sonarr", t.get("name") or "", 4,
+                                   f"{v.raison} → ses vidéos ne comblent pas {serie.get('title')} S{saison:02d}")
             # Toutes ses vidéos sont lues ensemble, même rangées : la lecture d'un numéro tient au lot entier.
             par_fichier = _pack_file_episodes(url, cle, serie["id"], saison, episodes, list(chemins), propre=True,
                                               toutes=True, cache=lectures, tailles=entiers, titres=titres)
@@ -6903,6 +7875,17 @@ def _holes_on_disk(url: str, cle: str, serie: dict[str, Any], saison: int, episo
         sortie.append({"torrent": t.get("name") or t["hash"],
                        "entree": _disk_entry(url, cle, serie, chemin, eps, episodes, lectures, t)})
     return sortie
+
+
+def _torrent_cree(s: requests.Session, h: str) -> float:
+    """La date de création du .torrent, sa date de publication à peu près ; 0 si qBittorrent ne la donne pas."""
+    try:
+        r = s.get(f"{QBIT_URL}/api/v2/torrents/properties", params={"hash": h}, timeout=30)
+        r.raise_for_status()
+        return float((r.json() or {}).get("creation_date") or 0)
+    except Exception as e:
+        log.warning("  Date du torrent %s illisible (%s)", h, e)
+        return 0.0
 
 
 def _deja_rangees(url: str, cle: str, chemins: list[str], ctx: dict[str, Any]) -> set[str]:
@@ -7462,6 +8445,37 @@ def _alternatives(arr: str, url: str, cle: str, film: int | None, episodes: set[
     ]
 
 
+def _race_choice(arr: str, url: str, cle: str, media: int, cands: list[dict[str, Any]], ctx: dict[str, Any],
+                 dl: str, titre: str) -> tuple[dict[str, Any] | None, str]:
+    """
+    La version à prendre pour la course : la première, dans l'ordre de l'*arr, que le
+    détrompeur reconnaît comme ce média, d'après son titre et sa date de publication.
+    L'*arr rattache aussi par le titre seul, ou par l'identifiant de l'indexeur :
+    « Ray.2004 » passait pour Ray Gunn. Rend aussi pourquoi la première ne l'a pas été.
+    Si Seerr ne répond pas, aucune ce coup-ci. En simulation du détrompeur, la première
+    reste prise, et ce qu'il aurait changé est journalisé à part.
+    """
+    if not cands:
+        return None, ""
+    fiche = _arr_request("GET", url, cle, f"{'movie' if arr == 'radarr' else 'series'}/{media}") or {}
+    retenue: dict[str, Any] | None = None
+    verdicts: list[_Verdict] = []
+    for c in cands:
+        v = _detrompeur(arr, fiche, [c.get("title") or ""], ctx, publie=c.get("publishDate"))
+        if v.sens == "oeuvre":
+            retenue = c
+            break
+        verdicts.append(v)
+        if v.sens == "inconnu":
+            break
+    if not IMPORT_ASSIST_DETROMPEUR_DRY_RUN:
+        return retenue, verdicts[0].raison if verdicts else ""
+    if retenue is not cands[0] and verdicts[0].sens != "inconnu":
+        suite = f"la course aurait pris {retenue.get('title')}" if retenue else "la course aurait attendu"
+        _detrompe_note(dl, arr, titre, 6, f"{cands[0].get('title')} refusée, {verdicts[0].raison} → {suite}")
+    return cands[0], ""
+
+
 def _race_pointless(arr: str, url: str, cle: str, media: int, episodes: set[int]) -> str:
     """
     Pourquoi une course n'aurait pas d'objet. Elle sert une demande qui attend :
@@ -7537,11 +8551,15 @@ def _race_try(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any
         guids, prises = _race_grabs(url, cle, hashes)
         prises.add(((records[0].get("indexer") or "").lower(), titre.lower()))
         cands = _alternatives(arr, url, cle, media, episodes, guids, prises, essayees, hashes | set(ctx["torrents"]))
+        alt, refus = _race_choice(arr, url, cle, media, cands, ctx, dl, titre)
         if not cands:
             details = f"{depuis}, aucune autre version trouvée : on attend, le torrent reste en route"
             decision = "dead-wait"
+        elif alt is None:
+            details = (f"{depuis}, {len(cands)} autre(s) version(s), aucune sûrement de ce média ({refus}) : "
+                       "on attend, le torrent reste en route")
+            decision = "dead-wait"
         else:
-            alt = cands[0]
             decision = "dead-race"
             details = (f"{depuis} → {'essai %d : ' % (len(essayees) + 1) if essayees else ''}autre version prise en plus, "
                        f"{alt.get('title')} ({alt.get('indexer')}, {alt.get('seeders')} source(s), score "
