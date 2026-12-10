@@ -265,6 +265,9 @@ def test_misnamed_essaie_les_titres_sans_titre_de_serie(monkeypatch):
         ("GET", "history"): {"records": [{"eventType": "grabbed", "sourceTitle": "Pokemon.The.Series.S01.MULTi.FRENCH.1080p.NF.WEB-BTT",
                                           "date": "2026-11-21T09:58:00Z"}]},
         ("GET", "parse"): {},
+        ("GET", f"series/{SERIE}"): {"id": SERIE, "title": "Pokémon", "year": 1997, "tmdbId": 60572,
+                                     "firstAired": "1997-04-01T00:00:00Z", "ended": False},
+        ("GET", f"movie/{SERIE}"): {"id": SERIE, "title": "Pokémon", "year": 1997, "tmdbId": 60572},
     }, []))
     monkeypatch.setattr(app, "_suspects", lambda dl: [])
     monkeypatch.setattr(app, "_id_confirmee", lambda *a: "aucun titre connu de Pokémon dans le nom")

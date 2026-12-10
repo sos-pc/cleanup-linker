@@ -110,6 +110,7 @@ services:
       - IMPORT_ASSIST_MORT_DRY_RUN=false     # règle 6 · téléchargement mort
       - IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN=false  # règle 6 · mort-nés jugés plus tôt
       - IMPORT_ASSIST_INUTILE_DRY_RUN=false  # règle 7 · téléchargement inutile
+      - IMPORT_ASSIST_DETROMPEUR_DRY_RUN=false  # règles 2, 4 et 6 · détrompeur
       - IMPORT_ASSIST_PIEGE_DRY_RUN=false    # règle 7 · release piégée
 
 networks:
@@ -180,6 +181,7 @@ Les variables de simulation de l'assistant (`IMPORT_ASSIST_*_DRY_RUN`) ne font a
 | `IMPORT_ASSIST_PACK_DRY_RUN` | `true` | Simulation de la règle 4 · pack incomplet |
 | `IMPORT_ASSIST_TROUS_DRY_RUN` | `true` | Simulation des saisons trouées (règle 4). Elles suivent aussi la simulation de la règle 4 |
 | `IMPORT_ASSIST_LECTURE_DRY_RUN` | `true` | Simulation de la lecture propre de la règle 4 : vidéos et releases que Sonarr ne sait pas lire, trous comblés depuis le disque. Elle suit aussi la simulation de la règle 4, et celle des saisons trouées pour celles-ci. En simulation, ce qu'elle aurait fait de plus est journalisé à part |
+| `IMPORT_ASSIST_DETROMPEUR_DRY_RUN` | `true` | Simulation du détrompeur des règles 2, 4 et 6 : une release d'une autre œuvre du même titre n'est ni renommée, ni prise pour une course, ni gardée comme pack, et elle est retirée de la file en liste noire, pour ce seul média. Il cherche les autres œuvres dans Seerr ; sans Seerr, seule une publication bien avant la sortie du média condamne une release, et une année qui n'est pas la sienne fait douter. En simulation, les règles décident comme avant, et ce qu'il aurait changé est journalisé à part (`detrompe`). Voir [le détrompeur](#le-détrompeur--une-release-dune-autre-œuvre) |
 | `IMPORT_ASSIST_PACK_MIN_SCORE` | `50` | Score de formats minimal d'un pack complet de remplacement, sans le bonus de pack. Il peut être plus bas que celui du pack incomplet : mieux vaut une saison sans trou. En dessous, un pack d'une autre langue ne sert qu'à combler les trous, fichier par fichier. Vaut pour les profils sans format « langue : French » à une seule condition ; ceux qui en ont un, comme le profil Opti, prennent les trois quarts de son score (15000) |
 | `PROWLARR_URL` | — | URL Prowlarr, où la règle 4 cherche les packs complets. Vide = elle signale les packs partiels sans rien remplacer |
 | `PROWLARR_API_KEY` | — | Clé API Prowlarr (Settings → General) |
@@ -720,7 +722,8 @@ Un seul passage tourne à la fois, quel que soit le process gunicorn qui le lanc
 | 7 · téléchargement inutile | `IMPORT_ASSIST_INUTILE_DRY_RUN=false`, et `IMPORT_ASSIST_PIEGE_DRY_RUN=false` pour les releases piégées | Sort de la file, sans blacklist, un téléchargement bloqué qui n'apporterait rien, et le met en corbeille, où il continue de seeder. Une release piégée, elle, est blacklistée par l'*arr et arrêtée |
 
 Principes communs :
-- **pas de blacklist sans raison**, car une release écartée à tort ne revient plus. Seules la règle 4, pour le pack partiel qu'elle remplace, et la règle 7, pour une release piégée, blacklistent ;
+- **pas de blacklist sans raison**, car une release écartée à tort ne revient plus. Seules la règle 4, pour le pack partiel qu'elle remplace, la règle 7, pour une release piégée, et les règles 2 et 4, pour la release d'une autre œuvre (détrompeur), blacklistent. Une liste noire de Sonarr ou de Radarr ne vaut que pour le média dont la release est retirée ;
+- **une release d'une autre œuvre n'est jamais prise pour ce média** : c'est le rôle du détrompeur, commun aux règles 2, 4 et 6 ;
 - **la corbeille continue de seeder**, sauf une release piégée, arrêtée. Un torrent privé déjà entamé n'est jamais arrêté, à cause du hit-and-run ;
 - **un dossier partagé avec un autre torrent reste dans sa catégorie** ;
 - **un téléchargement en erreur n'empêche pas de traiter les suivants** ;
@@ -738,6 +741,35 @@ INFO   === Assistant d'import (passage de renfort) : 3 téléchargement(s) bloqu
 ```
 
 `✓` : la règle agit, ou agirait en simulation. `⏭` : elle n'a rien à faire, et dit pourquoi. `⚠` : une erreur, ou un cas à voir à la main. Un passage sans nouveau verdict n'écrit rien. `/assist/history` relit les verdicts, et `/assist/history?rule=7` ceux d'une seule règle.
+
+### Le détrompeur : une release d'une autre œuvre
+
+L'*arr rattache une release à un média par son titre, ou par l'identifiant que lui donne l'indexeur. Le titre d'un remake, d'un film du même nom, ou d'une série qui l'allonge lui convient aussi. En novembre 2026, un pack de « Monster: The Jeffrey Dahmer Story » a écrasé l'anime Monster. Le 2 décembre, la règle 4 a relancé deux packs du remake de Kenshin (2023), qu'elle avait arrêtés à 0 épisode sur 27 et sur 35 de la série de 1996.
+
+Le détrompeur cherche dans TMDB, par Seerr, les autres œuvres qui portent un titre du média, et lit chaque nom de la release : son titre, celui de son torrent, ses vidéos.
+- **Une œuvre dont le titre couvre plus de mots du nom** que tout titre du média est celle que le nom désigne. Une lettre seule compte comme un mot : « Dragon.Ball.Z.S01E05 » est Dragon Ball Z, « Dragon.Ball.S01E05 » ne l'est pas.
+- **À titre égal, ce qui les distingue décide** : l'année du nom, la date de publication, des épisodes ou une saison plutôt qu'un film, un numéro ou une saison que l'autre n'atteint pas (« One.Piece.E1063 » ou « One Piece - 1155 » face à la série de 2023 : pour une série, le nombre de quatre chiffres qui suit le titre est un numéro, sauf une année ou « 1080 »), les titres exacts des épisodes dans les vidéos. Face à un film homonyme, l'année exacte du média l'emporte sur la sienne à un an près : « Teddy.2020 » est le Teddy de 2020, pas celui de 2021. L'inverse ne condamne pas : « Teddy.2021 » reste ambiguë.
+- **Sinon, la release est ambiguë.** Un homonyme ancien et presque inconnu ne fait pas douter : le « Monster » coréen de 2016 (8 votes TMDB), face à l'anime (886). Sans date et presque inconnu non plus : il n'est pas encore sorti, ou TMDB l'ignore presque. Mais si le nom porte son année, il compte.
+- **Une année qui n'est ni celle du média, ni celle d'une autre œuvre connue, fait douter sans condamner** : un nom se trompe parfois d'année (« Interstella 5555 (2001) », l'année de l'album). L'année d'un titre alternatif de Sonarr (« Ghosts 2021 ») est celle du média.
+- **Le nom d'une release de série qui allonge le titre du média est cherché tel quel** : « Monster » ne trouve pas Dahmer en première page, « Monster The Jeffrey Dahmer Story » si.
+
+TVDB, que suit Sonarr, range parfois sous une seule série ce que TMDB sépare : Pokémon Horizons y est une saison de Pokémon, Dahmer et Lizzie Borden des saisons de l'anthologie Monster. Une série de TMDB est une partie du média si un titre alternatif du média dans Sonarr la nomme, et que TMDB ne la rattache à aucune autre série de TVDB. Ses releases sont alors bien du média. Un titre alternatif qui n'est que le titre du média raccourci ne compte pas : « The Office » est aussi le titre de la série anglaise.
+
+| Règle | Ce que change le détrompeur |
+|-------|-----------------------------|
+| 2 · torrent mal nommé | Une release d'une autre œuvre est arrêtée, retirée de la file en liste noire et mise en corbeille (`wrong-work`). Une release ambiguë n'est pas renommée : elle reste à voir à la main. Si Seerr ne répond pas, la règle attend |
+| 4 · pack incomplet | La règle ne prend un pack que si ses vidéos sont de ce média. Un pack pris par Sonarr qui est d'une autre œuvre, ou ambigu sans aucun épisode de la saison lu, est arrêté, retiré de la file en liste noire et mis en corbeille (`pack-wrong`). Un trou n'est comblé depuis le disque que par un torrent de ce média |
+| 6 · téléchargement mort | La course prend la première version reconnue comme ce média. S'il n'y en a aucune, ou si Seerr ne répond pas, elle attend |
+
+Une release finie, ou un torrent privé déjà entamé, n'est pas arrêtée : elle continue de seeder dans la corbeille. Aucune recherche n'est relancée après un retrait : l'*arr cherche comme d'habitude, et la liste noire ne vaut que pour ce média.
+
+Son interrupteur est `IMPORT_ASSIST_DETROMPEUR_DRY_RUN`, en simulation par défaut. En simulation, les règles décident comme avant, et ce que le détrompeur aurait changé est journalisé à part, une fois par jour, sous la décision `detrompe` :
+
+```
+INFO     [SIMULATION] ⚠ [règle 6 · téléchargement mort] [sonarr] Rurouni Kenshin S01E05 : détrompeur : Rurouni.Kenshin.2023.S01E05.MULTi.1080p refusée, l'année de « Rurouni.Kenshin.2023.S01E05.MULTi.1080p » est celle de Rurouni Kenshin (2023, série), pas celle de Rurouni Kenshin (1996) → la course aurait pris Rurouni.Kenshin.S01E05.FRENCH.DVDRip
+```
+
+Les autres œuvres d'un média, et les fiches TMDB lues, sont gardées 24 h.
 
 ### Règle 1 · débloquer la file : déjà importé, mais resté coincé
 
@@ -1286,6 +1318,15 @@ La suppression ne déplace alors rien, et le torrent devenu orphelin attend le p
 **`/assist` limité à 120 s.** gunicorn interrompt la requête au-delà, avec le passage qu'elle portait. Pour un passage long, voir [Exploitation](#exploitation).
 
 **Téléchargement détaché de son média.** Quand l'*arr a perdu le média d'un téléchargement bloqué « matched by ID », et que celui-ci serait encore utile, l'assistant le signale (`rename-orphan`). L'import manuel reste à faire.
+
+**Détrompeur : ce qu'il ne voit pas.**
+- Il ne lit que la première page de chaque recherche TMDB : un homonyme plus loin n'est trouvé que si le nom de la release allonge le titre du média.
+- Une release dans la mauvaise saison du bon média, comme Pokémon Horizons prise pour la saison 1 de Pokémon, n'est pas de son ressort.
+- Un épisode ou un film pris par l'*arr n'est jugé qu'une fois bloqué (règle 2) ; seuls les packs le sont à la prise (règle 4).
+- Une partie de série que Sonarr ne nomme par aucun titre alternatif reste, pour lui, une autre œuvre : les saisons Menendez et Ed Gein de l'anthologie Monster, que Sonarr ne nomme qu'en allemand. Sonarr ne les rangerait pas mieux : sans titre lié à une saison, leur « S01 » y est la saison 1, celle de Dahmer.
+- Sans année ni date, un remake et l'original ne se distinguent que par leurs épisodes : la release reste ambiguë.
+- Un homonyme récent à la date de publication compte, même resté presque inconnu : ses releases viennent avant ses votes. Deux séries « What If » de 2021, presque sans vote, rendent ambiguës les saisons de What If…? publiées dans les trois années qui ont suivi.
+- Les numéros des vidéos nommées « Titre.07 » ne sont pas lus, comme pour la lecture propre : un nombre après un point ressemble à « DDP5.1 ». L'intégrale de Hikaru no Go (1 à 75) reste ainsi ambiguë face à la série chinoise de 2020 (36 épisodes).
 
 **Lecture propre : ce qu'elle ne lit pas.**
 - Un magnet : sa liste de fichiers n'est connue qu'une fois ajouté. RuTracker n'a que des magnets, comme pour Hakkenden.

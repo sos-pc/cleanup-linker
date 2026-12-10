@@ -27,7 +27,13 @@ app.init_db()
 
 @pytest.fixture(autouse=True)
 def journal_vide():
-    """Chaque test part d'un journal de l'assistant vide : ses verdicts ne se mélangent pas."""
+    """
+    Chaque test part d'un journal de l'assistant vide : ses verdicts ne se mélangent pas. Les
+    homonymes et les fiches Seerr gardés par le détrompeur sont oubliés aussi.
+    """
     with app.get_db() as conn:
         conn.execute("DELETE FROM assist_log")
+    app._homonymes_cache.clear()
+    app._homonymes_noms.clear()
+    app._seerr_fiches.clear()
     yield
