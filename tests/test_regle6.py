@@ -153,3 +153,73 @@ def test_episodes_inconnus(regle6):
     assert verdict["decision"] == "dead-wait" and "aucune autre version trouvée" in verdict["reason"]
     # Sans épisode à juger, ni la série ni ses épisodes (1 300 pour Pokémon) ne sont lus.
     assert not [a for a in regle6["appels"] if a[1] in ("episode", f"series/{SERIE}")]
+
+
+# ── VO de dernier recours : le minimum du profil exige du français ──────────
+
+VO = {"protocol": "torrent", "guid": "g-vo", "indexer": "TL", "indexerId": 4, "infoHash": "c" * 40,
+      "title": "Pokemon.S25E14.720p.WEB", "seeders": 6, "customFormatScore": 600,
+      "rejections": ["Custom Formats Opti · 720p have score 600 below Series profile minimum 10000"]}
+
+
+def _essai_vo(regle6, monkeypatch, score_original, alternatives, minimum=10000, vo_active=True):
+    """
+    La release morte, notée `score_original`, d'une série du profil 10 (minimum `minimum`), la VO de dernier recours
+    active, sauf `vo_active`.
+    """
+    monkeypatch.setattr(app, "IMPORT_ASSIST_VO_DRY_RUN", not vo_active)
+    regle6["episodes"] = [_ep(1, True, False)]
+    regle6["serie"] = {"id": SERIE, "monitored": True, "qualityProfileId": 10}
+    avant = app._arr_request
+
+    def arr(method, base_url, api_key, endpoint, timeout=30, retries=3, **kw):
+        if endpoint == "qualityprofile/10":
+            regle6["appels"].append((method, endpoint, None, None))
+            return {"minFormatScore": minimum}
+        if (method, endpoint) == ("GET", "release"):
+            regle6["appels"].append((method, endpoint, kw.get("params"), None))
+            return [dict(a, mappedEpisodeInfo=[{"id": 1}]) for a in alternatives]
+        return avant(method, base_url, api_key, endpoint, timeout, retries, **kw)
+
+    monkeypatch.setattr(app, "_arr_request", arr)
+    records = [{"title": "Pokemon S25E14 NOTAG", "seriesId": SERIE, "episodeId": 1, "indexer": "TR4KER",
+                "customFormatScore": score_original}]
+    ctx = {"torrents": {DL: _torrent()}, "apercu": False}
+    return app._race_try("sonarr", "http://arr.invalid", "cle", DL, records, None, 20 * 3600, False, ctx)[0]
+
+
+def test_une_vo_de_dernier_recours_morte_court_contre_une_autre_vo(regle6, monkeypatch):
+    """Prise sous le minimum par la règle 4 : ses autres versions sont sous le minimum elles aussi."""
+    verdict = _essai_vo(regle6, monkeypatch, 300, [VO])
+    assert verdict["decision"] == "dead-race"
+    assert ("POST", "release", None, {"guid": "g-vo", "indexerId": 4}) in regle6["appels"]
+
+
+def test_tant_que_la_vo_de_dernier_recours_simule_la_course_ne_change_pas(regle6, monkeypatch):
+    verdict = _essai_vo(regle6, monkeypatch, 300, [VO], vo_active=False)
+    assert verdict["decision"] == "dead-wait" and "aucune autre version trouvée" in verdict["reason"]
+    assert not [a for a in regle6["appels"] if a[1] == "qualityprofile/10"]
+
+
+def test_un_original_au_minimum_ne_court_pas_contre_une_vo(regle6, monkeypatch):
+    """Une release française morte : la course ne la remplace pas par une VO."""
+    verdict = _essai_vo(regle6, monkeypatch, 23000, [VO])
+    assert verdict["decision"] == "dead-wait" and "aucune autre version trouvée" in verdict["reason"]
+
+
+def test_ni_br_disk_ni_extras_en_dernier_recours(regle6, monkeypatch):
+    br_disk = dict(VO, customFormatScore=-99400,
+                   rejections=["Custom Formats BR-DISK have score -99400 below Series profile minimum 10000"])
+    assert _essai_vo(regle6, monkeypatch, 300, [br_disk])["decision"] == "dead-wait"
+
+
+def test_seul_le_refus_du_minimum_est_leve(regle6, monkeypatch):
+    autre_refus = dict(VO, rejections=[*VO["rejections"], "Not an upgrade for existing episode file(s)"])
+    assert _essai_vo(regle6, monkeypatch, 300, [autre_refus])["decision"] == "dead-wait"
+
+
+def test_sans_minimum_positif_la_course_ne_change_pas(regle6, monkeypatch):
+    """Opti aujourd'hui (-10 000) : la release morte l'atteignait, le refus du minimum reste un refus."""
+    sous = dict(VO, customFormatScore=-20000,
+                rejections=["Custom Formats BR-DISK have score -20000 below Series profile minimum -10000"])
+    assert _essai_vo(regle6, monkeypatch, 300, [sous], minimum=-10000)["decision"] == "dead-wait"
