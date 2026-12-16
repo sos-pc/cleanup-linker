@@ -7971,7 +7971,9 @@ def run_veille() -> list[dict[str, Any]] | None:
         if not libre:
             return None  # un passage tourne : au regard suivant
         # Comme le passage de renfort : la règle 5 d'abord, dont les saisons écartées ne sont pas celles de la demande.
-        _, ecartees = run_accord(False)
+        # En simulation, elle est simulée ici aussi : elle n'agit pas plus tôt qu'au passage de renfort, et ses
+        # saisons écartées sont les mêmes.
+        _, ecartees = run_accord(dry)
         try:
             with qbit_session() as s:
                 torrents = {t["hash"].lower(): t for t in qbit_get_torrents(s)}

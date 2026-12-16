@@ -381,7 +381,8 @@ def veille(stugo, monkeypatch):
     stugo["ajoutee"] = il_y_a(600)
     stugo["routes"][("GET", "command")] = lambda kw: etat["commandes"]
     monkeypatch.setattr(app, "_seerr_tv_modifiees", lambda depuis: list(etat["modifiees"]))
-    monkeypatch.setattr(app, "run_accord", lambda apercu: ([], {}))
+    etat["accords"] = []
+    monkeypatch.setattr(app, "run_accord", lambda apercu: etat["accords"].append(apercu) or ([], {}))
     qb = QbitAvecCategories()
 
     @contextmanager
@@ -397,6 +398,8 @@ def test_la_serie_est_examinee_des_que_sonarr_a_fini(stugo, veille):
     verdicts = app.run_veille()
     assert [v["decision"] for v in verdicts] == ["pack-hole-fill"] and stugo["ajouts"] == []
     assert decisions() == [("pack-hole-fill", 1), ("veille", 1)]
+    # La règle 5, active en prod, n'agit pas plus tôt qu'au passage de renfort : simulée ici aussi.
+    assert veille["accords"] == [True]
     # Une demande n'est examinée qu'une fois.
     assert app.run_veille() is None and stugo["recherches"] == ["StuGo S01"]
 
@@ -405,6 +408,7 @@ def test_l_examen_actif_comble(stugo, veille, monkeypatch):
     monkeypatch.setattr(app, "IMPORT_ASSIST_VEILLE_DRY_RUN", False)
     app.run_veille()
     assert len(stugo["ajouts"]) == 1 and decisions() == [("pack-hole-fill", 0), ("veille", 0)]
+    assert veille["accords"] == [False]
 
 
 def commande(nom, statut, corps, fini_il_y_a=None):
