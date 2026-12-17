@@ -105,6 +105,10 @@ services:
       - IMPORT_ASSIST_ILLISIBLE_DRY_RUN=false # règle 2 · téléchargement illisible
       - IMPORT_ASSIST_PACK_DRY_RUN=false     # règle 4 · pack incomplet
       - IMPORT_ASSIST_TROUS_DRY_RUN=false    # règle 4 · saisons trouées
+      - IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN=false  # règle 4 · saisons trouées des séries demandées il y a plus de 30 jours
+      - IMPORT_ASSIST_VEILLE_DRY_RUN=false   # règle 4 · saisons trouées, dès la fin de la recherche de Sonarr
+      - IMPORT_ASSIST_VO_DRY_RUN=false       # règle 4 · saisons trouées, VO de dernier recours
+      - IMPORT_ASSIST_SANS_TIRET_DRY_RUN=false  # règle 4 · titres à tiret cherchés aussi sans lui
       - IMPORT_ASSIST_LECTURE_DRY_RUN=false  # règle 4 · lecture propre
       - IMPORT_ASSIST_ACCORD_DRY_RUN=false   # règle 5 · bonne saison
       - IMPORT_ASSIST_MORT_DRY_RUN=false     # règle 6 · téléchargement mort
@@ -172,7 +176,7 @@ Les variables de simulation de l'assistant (`IMPORT_ASSIST_*_DRY_RUN`) ne font a
 
 | Variable | Défaut | Description |
 |---|---|---|
-| `IMPORT_ASSIST_INTERVAL_MINUTES` | `60` | Intervalle du passage de renfort, qui rattrape les events manqués et voit seul les téléchargements morts et les saisons trouées. `0` le désactive, et `/assist` reste utilisable |
+| `IMPORT_ASSIST_INTERVAL_MINUTES` | `60` | Intervalle du passage de renfort, qui rattrape les events manqués et voit seul les téléchargements morts et les saisons trouées. Entre deux passages, toutes les 5 minutes, les séries tout juste demandées sont examinées dès la fin de la recherche de Sonarr. `0` désactive les deux, et `/assist` reste utilisable |
 | `IMPORT_ASSIST_DRY_RUN` | `true` | Simulation de la règle 1 · débloquer la file |
 | `IMPORT_ASSIST_NOM_DRY_RUN` | `true` | Simulation de la règle 2 · torrent mal nommé |
 | `IMPORT_ASSIST_IDENTITE_DRY_RUN` | `true` | Simulation de l'identité confirmée de la règle 2 : le renommage d'un torrent dont le titre de release ne désigne pas le média à lui seul. Tant qu'elle simule, rien de ce qui en découle n'agit, règle 7 comprise |
@@ -180,6 +184,10 @@ Les variables de simulation de l'assistant (`IMPORT_ASSIST_*_DRY_RUN`) ne font a
 | `IMPORT_ASSIST_ILLISIBLE_DRY_RUN` | `true` | Simulation du téléchargement illisible de la règle 2 : le renommage d'un téléchargement dont l'*arr ne lit pas le nom (« Unable to parse file »). Tant qu'elle simule, rien de ce qui en découle n'agit, règle 7 comprise |
 | `IMPORT_ASSIST_PACK_DRY_RUN` | `true` | Simulation de la règle 4 · pack incomplet |
 | `IMPORT_ASSIST_TROUS_DRY_RUN` | `true` | Simulation des saisons trouées (règle 4). Elles suivent aussi la simulation de la règle 4 |
+| `IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN` | `true` | Simulation des saisons trouées des séries qu'aucune demande Seerr des 30 derniers jours ne nomme. Elle suit aussi celle des saisons trouées |
+| `IMPORT_ASSIST_VEILLE_DRY_RUN` | `true` | Simulation de l'examen des saisons trouées dès la fin de la recherche de Sonarr, sans attendre deux heures. Elle suit aussi celle des saisons trouées. En simulation, la règle 5 qu'il fait passer d'abord est simulée aussi |
+| `IMPORT_ASSIST_VO_DRY_RUN` | `true` | Simulation de la VO de dernier recours : quand le score minimum du profil exige du français, un trou qu'aucun pack au minimum n'apporte est comblé par un pack sous ce minimum, à défaut par la release à l'unité que Sonarr classe en tête, son seul refus « score sous le minimum » levé. Si elle meurt, sa course (règle 6) lève le même refus. Elle suit aussi celle des saisons trouées. En simulation, ce qu'elle aurait pris est journalisé à part (`pack-hole-fill`, `pack-hole-vo`) |
+| `IMPORT_ASSIST_SANS_TIRET_DRY_RUN` | `true` | Simulation de la requête sans tiret de la règle 4 : « Mushi-Shi » est aussi cherché « Mushishi ». En simulation, ce qu'elle aurait trouvé de plus pour une saison trouée est journalisé à part |
 | `IMPORT_ASSIST_LECTURE_DRY_RUN` | `true` | Simulation de la lecture propre de la règle 4 : vidéos et releases que Sonarr ne sait pas lire, trous comblés depuis le disque. Elle suit aussi la simulation de la règle 4, et celle des saisons trouées pour celles-ci. En simulation, ce qu'elle aurait fait de plus est journalisé à part |
 | `IMPORT_ASSIST_DETROMPEUR_DRY_RUN` | `true` | Simulation du détrompeur des règles 2, 4 et 6 : une release d'une autre œuvre du même titre n'est ni renommée, ni prise pour une course, ni gardée comme pack, et elle est retirée de la file en liste noire, pour ce seul média. Il cherche les autres œuvres dans Seerr ; sans Seerr, seule une publication bien avant la sortie du média condamne une release, et une année qui n'est pas la sienne fait douter. En simulation, les règles décident comme avant, et ce qu'il aurait changé est journalisé à part (`detrompe`). Voir [le détrompeur](#le-détrompeur--une-release-dune-autre-œuvre) |
 | `IMPORT_ASSIST_PACK_MIN_SCORE` | `50` | Score de formats minimal d'un pack complet de remplacement, sans le bonus de pack. Il peut être plus bas que celui du pack incomplet : mieux vaut une saison sans trou. En dessous, un pack d'une autre langue ne sert qu'à combler les trous, fichier par fichier. Vaut pour les profils sans format « langue : French » à une seule condition ; ceux qui en ont un, comme le profil Opti, prennent les trois quarts de son score (15000) |
@@ -716,7 +724,7 @@ Un seul passage tourne à la fois, quel que soit le process gunicorn qui le lanc
 |-------|--------------|-----------------|
 | 1 · débloquer la file | `IMPORT_ASSIST_DRY_RUN=false` | Sort de la file un téléchargement déjà importé, et cherche ses épisodes manquants |
 | 2 · torrent mal nommé | `IMPORT_ASSIST_NOM_DRY_RUN=false`, `IMPORT_ASSIST_IDENTITE_DRY_RUN=false` pour l'identité confirmée, `IMPORT_ASSIST_TITRES_DRY_RUN=false` pour l'import par titre d'épisode, et `IMPORT_ASSIST_ILLISIBLE_DRY_RUN=false` pour un téléchargement illisible | Renomme un torrent que l'*arr ne reconnaît pas, ou ne sait pas lire, avec le titre de sa release, ou avec un nom refait une fois l'identité confirmée sans l'identifiant de l'indexeur, pour qu'il l'importe lui-même. À défaut, importe les épisodes d'après le titre que porte chaque vidéo |
-| 4 · pack incomplet | `IMPORT_ASSIST_PACK_DRY_RUN=false`, `IMPORT_ASSIST_TROUS_DRY_RUN=false` pour les saisons trouées, et `IMPORT_ASSIST_LECTURE_DRY_RUN=false` pour la lecture propre | Remplace un pack de saison partiel par un pack complet, ou comble ses trous. Comble aussi par un pack les trous d'une saison demandée qu'aucune release à l'unité n'apporte, d'abord depuis le disque. Lit elle-même les vidéos et les releases que Sonarr ne sait pas lire |
+| 4 · pack incomplet | `IMPORT_ASSIST_PACK_DRY_RUN=false`, `IMPORT_ASSIST_TROUS_DRY_RUN=false` pour les saisons trouées (et `IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN`, `IMPORT_ASSIST_VEILLE_DRY_RUN`, `IMPORT_ASSIST_VO_DRY_RUN`), `IMPORT_ASSIST_LECTURE_DRY_RUN=false` pour la lecture propre, et `IMPORT_ASSIST_SANS_TIRET_DRY_RUN=false` pour les titres sans tiret | Remplace un pack de saison partiel par un pack complet, ou comble ses trous. Comble aussi par un pack les trous d'une saison demandée qu'aucune release à l'unité n'apporte, d'abord depuis le disque, et en VO de dernier recours quand le profil exige du français. Lit elle-même les vidéos et les releases que Sonarr ne sait pas lire |
 | 5 · bonne saison | `IMPORT_ASSIST_ACCORD_DRY_RUN=false` | Range dans la bonne saison TVDB ce que Seerr a demandé sous un autre numéro |
 | 6 · téléchargement mort | `IMPORT_ASSIST_MORT_DRY_RUN=false`, et `IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN=false` pour les mort-nés | Lance une autre version en parallèle d'un téléchargement qui ne reçoit plus rien ; la première finie gagne |
 | 7 · téléchargement inutile | `IMPORT_ASSIST_INUTILE_DRY_RUN=false`, et `IMPORT_ASSIST_PIEGE_DRY_RUN=false` pour les releases piégées | Sort de la file, sans blacklist, un téléchargement bloqué qui n'apporterait rien, et le met en corbeille, où il continue de seeder. Une release piégée, elle, est blacklistée par l'*arr et arrêtée |
@@ -752,6 +760,7 @@ Le détrompeur cherche dans TMDB, par Seerr, les autres œuvres qui portent un t
 - **Sinon, la release est ambiguë.** Un homonyme ancien et presque inconnu ne fait pas douter : le « Monster » coréen de 2016 (8 votes TMDB), face à l'anime (886). Sans date et presque inconnu non plus : il n'est pas encore sorti, ou TMDB l'ignore presque. Mais si le nom porte son année, il compte.
 - **Une année qui n'est ni celle du média, ni celle d'une autre œuvre connue, fait douter sans condamner** : un nom se trompe parfois d'année (« Interstella 5555 (2001) », l'année de l'album). L'année d'un titre alternatif de Sonarr (« Ghosts 2021 ») est celle du média.
 - **Le nom d'une release de série qui allonge le titre du média est cherché tel quel** : « Monster » ne trouve pas Dahmer en première page, « Monster The Jeffrey Dahmer Story » si.
+- **Une fin de saison marquée « FiNAL » désigne la série dont la saison finit là**, si celle du média n'a ce nombre d'épisodes ni dans Sonarr ni dans TMDB. Le pack TFA « Ranma1.-.2.S01 » finit à l'épisode 12 (« S01E12…FiNAL »), comme la saison 1 du remake de 2024 ; celle de la série de 1989 en compte 18. Rien d'autre ne les distinguait.
 
 TVDB, que suit Sonarr, range parfois sous une seule série ce que TMDB sépare : Pokémon Horizons y est une saison de Pokémon, Dahmer et Lizzie Borden des saisons de l'anthologie Monster. Une série de TMDB est une partie du média si un titre alternatif du média dans Sonarr la nomme, et que TMDB ne la rattache à aucune autre série de TVDB. Ses releases sont alors bien du média. Un titre alternatif qui n'est que le titre du média raccourci ne compte pas : « The Office » est aussi le titre de la série anglaise.
 
@@ -931,17 +940,29 @@ Les remplacements sont dans la table `pack_replace`.
 
 **Saisons trouées.** Sonarr cherche les épisodes d'une série à son ajout, puis n'écoute plus que le RSS. Un épisode sans release à l'unité reste donc manquant, même quand un pack de la saison existe : Sonarr refuse ce pack, parce que d'autres épisodes ont déjà mieux ou sont dans la file. StuGo, demandé le 20 novembre 2026, en est l'exemple. Sur 40 épisodes, 2 avaient un fichier, 7 étaient dans la file, et les 31 autres n'avaient aucune release à l'unité. Un pack anglais de la saison existait.
 
-À chaque passage de renfort, l'assistant regarde les séries demandées dans Seerr ces 30 derniers jours, saison surveillée par saison surveillée. Un trou est un épisode :
+À chaque passage de renfort, l'assistant regarde les séries demandées dans Seerr, les demandes récentes d'abord, saison surveillée par saison surveillée. Une série qu'aucune demande des 30 derniers jours ne nomme suit aussi `IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN` : en simulation, elle est examinée sans que rien ne parte. Une série demandée de nouveau est examinée comme avant l'élargissement, toutes ses saisons surveillées comprises : la recherche de Sonarr qui suit la demande les couvre toutes. Une série dont chaque saison a, d'après les statistiques de Sonarr, un fichier pour chaque épisode surveillé déjà diffusé n'est pas lue plus avant. Un trou est un épisode :
 - diffusé depuis plus de 24 h ;
 - surveillé, sans fichier ;
 - sans téléchargement dans la file de Sonarr. Un téléchargement mort pour lequel la règle 6 n'a trouvé aucune autre version ne compte pas : le pack part en parallèle, le mort reste, et le premier fini gagne. C'est le cas de Pokémon S04, un magnet resté sans liste de fichiers ;
-- d'une série ajoutée depuis plus de 2 h, et d'une saison demandée depuis plus de 2 h. La recherche de Sonarr à l'ajout prend une minute : American Dragon, demandée à 23:18:00, avait ses releases à 23:18:57. Pour une série déjà diffusée, ce qui manque ensuite manque pour de bon, car le RSS n'apporte que des nouveautés. Seule la diffusion récente garde 24 h, le temps que la release à l'unité arrive. Chaque saison compte depuis sa propre demande : la saison 1 de Pokémon, demandée un matin, ne retarde pas la saison 4, demandée la veille.
+- d'une série ajoutée depuis plus de 2 h, et d'une saison demandée depuis plus de 2 h. La recherche de Sonarr à l'ajout prend une minute : American Dragon, demandée à 23:18:00, avait ses releases à 23:18:57. Pour une série déjà diffusée, ce qui manque ensuite manque pour de bon, car le RSS n'apporte que des nouveautés. Seule la diffusion récente garde 24 h, le temps que la release à l'unité arrive. Chaque saison compte depuis sa propre demande : la saison 1 de Pokémon, demandée un matin, ne retarde pas la saison 4, demandée la veille. Une saison que seule une demande de plus de 30 jours nomme compte depuis la plus récente de la série.
 
 S'il y en a, l'assistant cherche un pack de la saison dans Prowlarr, comme pour un pack partiel, mais :
 - sans qualité de référence, et avec pour score de référence le seuil du français du profil : tout pack que Sonarr accepterait vaut mieux que rien, mais les packs français passent d'abord, et les autres sont notés « en VO » ;
 - le titre de série du pack doit être celui de la série, un de ses titres alternatifs pour cette saison, ou celui d'une release déjà prise pour elle. C'est le garde-fou des anthologies.
 
+Les requêtes sont « Titre S01 », pour le titre de la série et ses titres alternatifs valables pour la saison, deux au plus. Avec `IMPORT_ASSIST_SANS_TIRET_DRY_RUN=false`, le premier titre qui lie deux mots d'un tiret est aussi cherché sans lui : « Mushi-Shi » donne aussi « Mushishi S02 ». Les releases de la saison 2 portent ce nom, que Sonarr ne rattache qu'à la saison de scène 1. En simulation, ce que cette requête aurait trouvé de plus est journalisé à part, comme pour la lecture propre.
+
 Le pack trouvé ne télécharge que les fichiers des trous, dans la catégorie du client Sonarr de la série. Il est ensuite suivi comme un comblement en VO, jusqu'à l'import, puis la recherche en français.
+
+**Dès la fin de la recherche de Sonarr.** Entre deux passages de renfort, toutes les 5 minutes, l'assistant lit les demandes de séries créées, approuvées ou modifiées dans Seerr ces 3 dernières heures. Une série est examinée, toutes saisons surveillées comme au passage de renfort, dès que Sonarr ne cherche plus pour elle. La saison demandée dans Seerr (TMDB) n'est pas toujours celle de Sonarr (TVDB), que la règle 5, passée juste avant, vient d'accorder. Sonarr ne cherche plus quand il n'a aucune recherche (`SeriesSearch`, `SeasonSearch`, `EpisodeSearch`, une recherche de tous les manquants) ni aucun rafraîchissement de la série en attente ou en cours, ni fini depuis moins de 3 minutes, le temps que ses prises entrent dans la file. Il n'attend pas les deux heures du passage de renfort, qui reste le filet. Une demande n'est examinée qu'une fois par changement (`veille` dans le journal), sauf si la limite de 2 saisons par passage la laisse au regard suivant. Son interrupteur est `IMPORT_ASSIST_VEILLE_DRY_RUN`. En simulation, la règle 5 qu'il fait passer d'abord est simulée aussi : elle n'agit pas plus tôt qu'au passage de renfort.
+
+**VO de dernier recours.** Un profil dont le score minimum exige du français, comme Opti relevé à 10 000, fait refuser toute VO à Sonarr. Un trou ne reste pas vide pour autant :
+- au passage de renfort seulement, deux heures au moins après la demande, si aucun pack au minimum n'apporte les trous, un pack sous ce minimum est cherché, pour les seuls trous diffusés depuis plus de 3 jours : la VOSTFR d'une nouveauté arrive souvent dans les jours qui suivent sa diffusion. Son plancher est 0 : ni BR-DISK, ni Extras, notés -100 000 dans Opti. Les autres formats négatifs d'Opti exigent le français ;
+- faute de pack, ces trous sont cherchés à l'unité par la recherche interactive de Sonarr, 5 au plus par examen. La release qu'il classe en tête est prise, comme un « télécharger quand même » : seul son refus « score sous le minimum » est levé. Elle n'apporte que des trous, et le détrompeur la veut de cette série ;
+- à la fin de la recherche de Sonarr, rien n'est pris en VO : la saison attend le passage de renfort (`pack-hole-wait`) ;
+- si la VO prise meurt, la règle 6 lève aussi le refus du minimum pour sa course, et seulement pour elle.
+
+Ces gestes ont leur propre interrupteur, `IMPORT_ASSIST_VO_DRY_RUN`. En simulation, le verdict reste « aucun pack », et ce qu'ils auraient pris est journalisé à part. Un minimum de 0 ou moins, celui de tous les profils aujourd'hui, ne change rien : un pack que Sonarr accepterait comble déjà les trous.
 
 Garde-fous :
 - 2 saisons au plus par passage, car chaque recherche interroge tous les indexeurs ;
@@ -952,8 +973,10 @@ Garde-fous :
 
 Verdicts :
 - `pack-hole-disk` (trous comblés depuis le disque, voir la lecture propre) ;
-- `pack-hole-fill` (pack pris pour les trous) ;
+- `pack-hole-fill` (pack pris pour les trous, « en dernier recours » sous le minimum du profil) ;
+- `pack-hole-vo` (VO de dernier recours prise à l'unité) ;
 - `pack-hole-none` (aucun pack ne les apporte) ;
+- `pack-hole-wait` (rien en français à la fin de la recherche de Sonarr : la VO attend le passage de renfort) ;
 - `pack-hole-skip` (limite atteinte, ou aucun client) ;
 - `pack-hole-error`.
 
@@ -1050,7 +1073,7 @@ Une course déjà lancée est alors close, et ses téléchargements sont jugés 
 1. **Le choix de l'autre version.**
    - Sonarr ou Radarr cherche les autres versions du même film, ou des mêmes épisodes. L'assistant prend la meilleure dans leur propre ordre de préférence : qualité, score de formats, langue.
    - Elle est prise **quel que soit son nombre de sources**.
-   - Les seuls refus passés outre sont « la place est prise dans la file », justement par le téléchargement mort, et « pas assez de sources ».
+   - Les seuls refus passés outre sont « la place est prise dans la file », justement par le téléchargement mort, et « pas assez de sources ». Une release morte prise sous le score minimum de son profil, comme la VO de dernier recours de la règle 4, n'a d'autres versions qu'en dessous de lui : pour elle seule, le refus « score sous le minimum » l'est aussi, au plancher de 0 (ni BR-DISK, ni Extras).
    - La release déjà prise est écartée. Le nom du torrent ne permet pas de la reconnaître : `Parking.mkv` dans qBittorrent, `Parking (2008) Chung Mong-Hong DVDRip…` chez l'indexeur. L'assistant lit donc dans l'historique de l'*arr ce qui a été noté à la prise : le guid de la release, et son titre sur cet indexeur. La même release sur un autre tracker reste une vraie alternative : c'est un autre torrent, avec d'autres sources.
    - Une version que qBittorrent a déjà est écartée, quand l'indexeur donne son hash.
    - Le grab se fait comme un « télécharger quand même » dans l'*arr, en un seul appel. S'il est refusé, par exemple par qBittorrent pour un torrent qu'il a déjà, un avertissement le signale et la version compte comme un essai. La suivante attend la période suivante.

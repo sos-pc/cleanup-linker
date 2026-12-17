@@ -416,6 +416,72 @@ def test_titres_des_episodes(seerr, monkeypatch):
     assert v.sens == "ambigu", v.raison
 
 
+RANMA_FICHES = {"tv/260000": {"numberOfEpisodes": 36, "inProduction": False, "status": "Ended",
+                              "lastAirDate": "2026-12-20",
+                              "seasons": [{"seasonNumber": s, "episodeCount": 12} for s in (1, 2, 3)]},
+                "tv/21730": {"seasons": [{"seasonNumber": 0, "episodeCount": 21}, {"seasonNumber": 1, "episodeCount": 18}]}}
+TFA = "Ranma1.-.2.S01.MULTi.1080p.WEB.x264-TFA"
+
+
+def tfa(final=True):
+    """Les douze vidéos du pack TFA : la dernière porte « FiNAL »."""
+    return [f"{TFA}/Ranma1.-.2.S01E{n:02d}.MULTi{'.FiNAL' if final and n == 12 else ''}.1080p.WEB.x264-TFA.mkv"
+            for n in range(1, 13)]
+
+
+def episodes_ranma(monkeypatch, s01=18):
+    """La série de 1989 dans Sonarr : 18 épisodes en saison 1, comme dans TVDB et TMDB."""
+    monkeypatch.setattr(app, "_arr_request", faux_arr({
+        ("GET", "episode"): lambda kw: [{"seasonNumber": 1, "episodeNumber": n} for n in range(1, s01 + 1)]
+        if kw["params"]["seriesId"] == 330 else [],
+        ("GET", "series"): [],
+    }, []))
+
+
+def test_ranma_une_saison_qui_finit_au_douzieme_episode_est_celle_du_remake(seerr, monkeypatch):
+    """
+    Le pack TFA de Ranma1/2 (2024), rangé sous la série de 1989 : rien ne les distinguait. Sa saison finit à
+    l'épisode 12 (« FiNAL »), comme celle du remake ; celle de 1989 en compte 18.
+    """
+    episodes_ranma(monkeypatch)
+    v = juger(seerr, "sonarr", RANMA, [TFA], RANMAS, RANMA_FICHES, videos=tfa(), publie="2024-12-25")
+    assert v.sens == "autre", v.raison
+    assert "finit sa saison 1 à l'épisode 12 (« FiNAL »), comme Ranma1/2 (2024, série)" in v.raison
+    assert "en compte 18" in v.raison
+
+
+def test_ranma_sans_fin_de_saison_le_doute_reste(seerr, monkeypatch):
+    episodes_ranma(monkeypatch)
+    v = juger(seerr, "sonarr", RANMA, [TFA], RANMAS, RANMA_FICHES, videos=tfa(final=False), publie="2024-12-25")
+    assert v.sens == "ambigu", v.raison
+
+
+def test_ranma_une_saison_du_media_au_meme_nombre_ne_dit_rien(seerr, monkeypatch):
+    """Si la saison 1 du média finit elle aussi à l'épisode 12, la marque ne distingue rien."""
+    episodes_ranma(monkeypatch, s01=12)
+    v = juger(seerr, "sonarr", RANMA, [TFA], RANMAS, RANMA_FICHES, videos=tfa(), publie="2024-12-25")
+    assert v.sens == "ambigu", v.raison
+
+
+def test_ranma_sans_les_episodes_de_sonarr_le_doute_reste(seerr):
+    """Les épisodes du média illisibles (le faux Sonarr de base n'en a aucun) : rien n'est déduit."""
+    v = juger(seerr, "sonarr", RANMA, [TFA], RANMAS, RANMA_FICHES, videos=tfa(), publie="2024-12-25")
+    assert v.sens == "ambigu", v.raison
+
+
+@pytest.mark.parametrize("noms,fin", [
+    (["Ranma1.-.2.S01E12.MULTi.FiNAL.1080p.WEB.x264-TFA.mkv"], (1, 12)),
+    (["Show.S02E10.FINAL.1080p.WEB.mkv", "Show.S02E09.1080p.WEB.mkv"], (2, 10)),
+    (["Show.S02E10.1080p.WEB.mkv"], None),                          # sans marque
+    (["Show.S02E09E10.FiNAL.1080p.WEB.mkv"], None),                 # épisode double
+    (["Show.S01E12.FiNAL.mkv", "Show.S02E10.FiNAL.mkv"], None),     # deux fins différentes
+    (["Final.Space.S01E10.1080p.WEB.mkv"], None),                   # « Final », un mot du titre
+    (["Show.S01.FiNAL.SEASON.1080p.WEB"], None),                    # aucun épisode
+])
+def test_fin_de_saison(noms, fin):
+    assert app._finale(noms, ["Final Space", "Show"]) == fin
+
+
 def test_parties_d_un_film(seerr):
     """« CD1 », « CD2 » ne sont pas des épisodes : le film homonyme n'est pas écarté pour autant."""
     videos = ["Ninja.Scroll.CD1.avi", "Ninja.Scroll.CD2.avi"]
