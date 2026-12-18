@@ -177,9 +177,9 @@ IMPORT_ASSIST_SANS_TIRET_DRY_RUN = os.getenv("IMPORT_ASSIST_SANS_TIRET_DRY_RUN",
 # cherchent d'abord sur le disque, puis dans Prowlarr, au besoin sans « S01 » et sur
 # plusieurs saisons. Sa propre simulation, qui suit aussi celle de la règle 4.
 IMPORT_ASSIST_LECTURE_DRY_RUN = os.getenv("IMPORT_ASSIST_LECTURE_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
-# Détrompeur des règles 2, 4 et 6 : une release au titre d'une autre œuvre (un remake, un
+# Détrompeur des règles 2, 4, 6 et 7 : une release au titre d'une autre œuvre (un remake, un
 # film du même nom, « Monster: The Jeffrey Dahmer Story » pour l'anime « Monster ») n'est
-# ni renommée, ni prise pour une course, ni gardée comme pack. Sa propre simulation : en
+# ni renommée, ni prise pour une course, ni gardée comme pack ou comme prise. Sa propre simulation : en
 # simulation, les règles décident comme avant, et ce qu'il aurait changé est journalisé à part.
 IMPORT_ASSIST_DETROMPEUR_DRY_RUN = os.getenv("IMPORT_ASSIST_DETROMPEUR_DRY_RUN", "true").strip().lower() not in (
     "0", "false", "no")
@@ -216,6 +216,14 @@ IMPORT_ASSIST_INUTILE_DRY_RUN = os.getenv("IMPORT_ASSIST_INUTILE_DRY_RUN", "true
 # script. Le grab du même nom est marqué échoué dans l'*arr (liste noire, nouvelle
 # recherche), et le torrent part en corbeille, arrêté. Simulation propre.
 IMPORT_ASSIST_PIEGE_DRY_RUN = os.getenv("IMPORT_ASSIST_PIEGE_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
+# Règle 7, contrôle des prises : chaque prise de Sonarr et de Radarr passe par le
+# détrompeur, puis par la portée de son torrent (check_grab). Une prise d'une autre
+# œuvre, ou dont aucune vidéo n'apporte ce qu'elle doit apporter, sort de la file en
+# liste noire, pour ce média seulement, et son torrent part en corbeille. Les vidéos
+# inutiles d'une prise trop large ne sont pas téléchargées. Le détrompeur y gagne un
+# jugement : le nom qui ne porte aucun titre du média (_detrompeur). Sa propre
+# simulation, qui suit aussi celle de la règle 7.
+IMPORT_ASSIST_PRISES_DRY_RUN = os.getenv("IMPORT_ASSIST_PRISES_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
 
 CROSSSEED_DB = os.getenv("CROSSSEED_DB", "/config/crossseed/cross-seed.db")
 
@@ -3172,11 +3180,16 @@ _REGLES = {1: "débloquer la file", 2: "torrent mal nommé", 4: "pack incomplet"
            6: "téléchargement mort", 7: "téléchargement inutile"}
 
 
-def _regle(n: int) -> str:
-    return f"règle {n} · {_REGLES[n]}"
+# Le contrôle des prises est une partie de la règle 7 : ses lignes de log portent son nom.
+_REGLE_PRISES = "règle 7 · contrôle des prises"
 
 
-def _assist_log(regle: int, signe: str, arr: str, titre: str, details: str, dry_run: bool) -> None:
+def _regle(n: int | str) -> str:
+    """Le nom d'une règle dans les logs ; une chaîne est déjà ce nom (_REGLE_PRISES)."""
+    return n if isinstance(n, str) else f"règle {n} · {_REGLES[n]}"
+
+
+def _assist_log(regle: int | str, signe: str, arr: str, titre: str, details: str, dry_run: bool) -> None:
     """Une ligne de log de l'assistant, au nom de la règle qui l'écrit."""
     log.info("  %s%s [%s] [%s] %s : %s", "[SIMULATION] " if dry_run else "", signe, _regle(regle), arr, titre, details)
 
@@ -3209,8 +3222,9 @@ def _assist_modes() -> str:
             f"téléchargement illisible {mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_ILLISIBLE_DRY_RUN)}), "
             f"{_regle(4)} {r4}, {_regle(5)} {r5}, {_regle(6)} {mode(IMPORT_ASSIST_MORT_DRY_RUN)} "
             f"(mort-nés après {IMPORT_ASSIST_MORT_JAMAIS_HEURES:g} h {mode(IMPORT_ASSIST_MORT_DRY_RUN or IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN)}), "
-            f"{_regle(7)} {mode(IMPORT_ASSIST_INUTILE_DRY_RUN)} (releases piégées {mode(IMPORT_ASSIST_PIEGE_DRY_RUN)}), "
-            f"détrompeur des règles 2, 4 et 6 {mode(IMPORT_ASSIST_DETROMPEUR_DRY_RUN)}"
+            f"{_regle(7)} {mode(IMPORT_ASSIST_INUTILE_DRY_RUN)} (releases piégées {mode(IMPORT_ASSIST_PIEGE_DRY_RUN)}, "
+            f"contrôle des prises {mode(_prises_simulees())}), "
+            f"détrompeur des règles 2, 4, 6 et 7 {mode(IMPORT_ASSIST_DETROMPEUR_DRY_RUN)}"
             + ("" if SEERR_URL and SEERR_API_KEY else " (sans Seerr : année et date de la release seulement)"))
 
 
@@ -3424,10 +3438,16 @@ def run_import_assist(dry_run: bool | None = None, source: str = "manuel") -> li
                 verdicts.append(verdict)
                 nouveaux += nouveau
 
+        en_file = {dl for *_, p in bloques + en_cours for dl in p}
+        verdicts_prises, nouveaux_prises, sortis = run_grab_sweep(en_cours, ctx)
+        verdicts += verdicts_prises
+        nouveaux += nouveaux_prises
+        # Une prise sortie de la file à l'instant n'est plus un téléchargement mort à remplacer.
+        en_cours = [(arr, url, cle, {dl: r for dl, r in p.items() if dl not in sortis}) for arr, url, cle, p in en_cours]
         verdicts_morts, nouveaux_morts = run_dead_downloads(en_cours, ctx)
         verdicts += verdicts_morts
         nouveaux += nouveaux_morts
-        verdicts_oublies, nouveaux_oublies = run_forgotten({dl for *_, p in bloques + en_cours for dl in p}, ctx)
+        verdicts_oublies, nouveaux_oublies = run_forgotten(en_file, ctx)
         verdicts += verdicts_oublies
         nouveaux += nouveaux_oublies
         verdicts_trous, nouveaux_trous = run_season_holes(ctx)
@@ -4446,6 +4466,10 @@ def _misnamed(
     fiche = _arr_request("GET", url, cle, f"{'movie' if arr == 'radarr' else 'series'}/{media_id}") or {}
     publie = (max(grabs, key=lambda g: g.get("date") or "").get("data") or {}).get("publishedDate")
     detrompe = _detrompeur(arr, fiche, [release, nom_actuel], ctx, videos=_torrent_videos(t) or [], publie=publie)
+    if detrompe.sens == "rien" and detrompe.sans_titre:
+        # Le contrôle des prises simule : ce qu'il ferait est noté à part, la règle décide comme avant.
+        _detrompe_note(dl, arr, titre, 2, f"{detrompe.sans_titre} → serait retirée de la file en liste noire, "
+                                          "et mise en corbeille (contrôle des prises, en simulation)")
     if detrompe.sens in ("autre", "ambigu"):
         if not IMPORT_ASSIST_DETROMPEUR_DRY_RUN:
             if detrompe.sens == "autre":
@@ -4962,8 +4986,9 @@ _VEILLE_COMMANDES = frozenset({"RefreshSeries", "SeriesSearch", "SeasonSearch", 
 
 def schedule_pack_check(data: dict[str, Any]) -> bool:
     """
-    Lance la vérification d'un grab Sonarr de pack de saison, en arrière-plan.
-    False si le grab n'en est pas un : film, épisode seul, plusieurs saisons.
+    Lance la vérification d'un grab Sonarr de pack de saison, en arrière-plan : la règle 4,
+    puis le contrôle des prises (_run_pack_check). False si le grab n'en est pas un : film,
+    épisode seul, plusieurs saisons.
     """
     serie = data.get("series") if isinstance(data.get("series"), dict) else {}
     release = data.get("release") if isinstance(data.get("release"), dict) else {}
@@ -4979,16 +5004,27 @@ def schedule_pack_check(data: dict[str, Any]) -> bool:
         return False
     # Le jugement de Sonarr à la prise : formats et score, avec l'indexeur et la taille.
     jugement = data.get("customFormatInfo") if isinstance(data.get("customFormatInfo"), dict) else None
-    threading.Thread(target=_run_pack_check, args=(serie["id"], saisons.pop(), dl, titre, jugement), daemon=True).start()
+    ids = [e["id"] for e in episodes if e.get("id")]
+    threading.Thread(target=_run_pack_check, args=(serie["id"], saisons.pop(), dl, titre, jugement, ids),
+                     daemon=True).start()
     return True
 
 
-def _run_pack_check(serie_id: int, saison: int, dl: str, titre: str, jugement: dict[str, Any] | None = None) -> None:
+def _run_pack_check(serie_id: int, saison: int, dl: str, titre: str, jugement: dict[str, Any] | None = None,
+                    episodes: Iterable[int] = ()) -> None:
+    """
+    La règle 4, puis, si le pack reste dans la file, le contrôle des prises : sa portée, sans
+    repasser le détrompeur que la règle 4 vient de passer. Un pack que la règle 4 retire, ou
+    remplace (même en simulation), n'est plus à contrôler.
+    """
     try:
-        check_pack_grab(serie_id, saison, dl, titre, jugement=jugement)
+        verdict = check_pack_grab(serie_id, saison, dl, titre, jugement=jugement)
     except Exception as e:
         log.error("  ⚠ [%s] [sonarr] %s : vérification en erreur (%s)", _regle(4), titre, e)
         _assist_record(dl, "sonarr", titre, "pack-error", str(e), IMPORT_ASSIST_PACK_DRY_RUN, 4)
+        return
+    if isinstance(verdict, dict) and verdict.get("decision") not in ("pack-wrong", "pack-replace"):
+        _run_grab_check("sonarr", serie_id, episodes, dl, titre, attente=0, detrompeur="detrompe" not in verdict)
 
 
 def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
@@ -5043,6 +5079,12 @@ def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
     # Détrompeur : un pack d'une autre œuvre du même titre ne reste pas, même en upgrade.
     detrompe = _detrompeur("sonarr", serie, [titre, t.get("name") or ""], contexte, videos=noms,
                            publie=_grab_publie(url, cle, dl))
+    verdict["detrompe"] = detrompe.sens  # le contrôle des prises, qui suit, ne le repasse pas
+    if detrompe.sens == "rien" and detrompe.sans_titre:
+        # Le contrôle des prises simule : ce qu'il ferait est noté à part, la règle décide comme avant.
+        _detrompe_note(dl, "sonarr", titre, 4, f"{detrompe.sans_titre} → pack d'une autre œuvre, serait retiré de "
+                                               "la file en liste noire, et mis en corbeille (contrôle des prises, "
+                                               "en simulation)")
     couverture: set[int] = set()
     if voulus or detrompe.sens == "ambigu":
         couverture = _pack_coverage(url, cle, serie_id, saison, episodes, noms, propre=lecture, cache=lectures,
@@ -5176,6 +5218,329 @@ def _pack_wrong_work(url: str, cle: str, serie_id: int, saison: int, dl: str, ti
         details += (", laissé dans sa catégorie" + ("" if seeder else ", arrêté")
                     + " : son dossier est aussi celui d'un autre torrent")
     return "pack-wrong", details, "✓"
+
+
+# ── Règle 7 : contrôle des prises ────────────────────────────────────────────
+#
+# Rien ne contrôlait les prises de Sonarr et de Radarr, hormis les packs d'une saison
+# (règle 4). Le même mois, trois prises automatiques ont mal tourné : l'intégrale de
+# Pokémon (1 149 vidéos, 584 Go) prise pour l'épisode S01E18 par la recherche de nuit de
+# Sonarr, le 23 novembre 2026 ; Ray.2004 pris pour Ray Gunn par celle de Radarr, le 10
+# décembre (_detrompeur) ; un épisode de la saison 2 de Solo Leveling pris pour un de la
+# saison 3. Chaque prise passe par deux contrôles, à son webhook « Grab » et, pour celles
+# qu'il n'a pas vues, au passage horaire (run_grab_sweep) :
+#   1. le détrompeur : désigne-t-elle ce média ?
+#   2. la portée : ses vidéos apportent-elles ce qu'elle doit apporter, une fois lues comme
+#      l'*arr les lira à l'import ? Sonarr lit chaque vidéo par son nom, et n'importe que les
+#      épisodes attachés à la prise. Radarr n'importe qu'une vidéo, la meilleure puis la
+#      plus grande, quel que soit son nom (_grab_scope). Dans un torrent qui en compte bien
+#      plus que la prise n'en demande, les utiles restent ; les autres ne sont pas
+#      téléchargées.
+# Une prise d'une autre œuvre, ou dont aucune vidéo n'apporte ce qu'elle doit apporter,
+# sort de la file en liste noire, pour ce média seulement : l'*arr ne la reprend pas à sa
+# prochaine recherche, et aucune recherche n'est relancée. Son torrent part en corbeille.
+
+# Les vidéos d'un torrent qui en compte plus que 2 × ses épisodes + _PRISE_MARGE (un film :
+# un) ne sont pas toutes téléchargées : un pack de saison avec ses bonus passe, une
+# intégrale prise pour un épisode non. Sonarr les lit une à une au-delà de ce nombre
+# seulement ; Radarr dès deux vidéos, puisqu'il n'en importe qu'une.
+_PRISE_MARGE = 4
+# Le passage horaire contrôle au plus tant de prises de la file, les plus anciennes d'abord.
+_PRISES_MAX_PAR_PASSAGE = 10
+# Une prise plus récente est laissée au contrôle que son webhook a lancé.
+_PRISE_DELAI = 900
+# Les verdicts qui closent le contrôle d'une prise. « grab-wait » le laisse au passage suivant.
+_PRISE_VERDICTS = ("grab-ok", "grab-doubt", "grab-trimmed", "grab-wrong", "grab-oversize", "grab-skip")
+
+
+def _prises_simulees() -> bool:
+    """Le contrôle des prises simule-t-il ? Il suit aussi la simulation de la règle 7."""
+    return IMPORT_ASSIST_INUTILE_DRY_RUN or IMPORT_ASSIST_PRISES_DRY_RUN
+
+
+def _etiquettes(t: dict[str, Any]) -> set[str]:
+    """Les étiquettes d'un torrent, que qBittorrent donne en une chaîne « a, b »."""
+    return {x.strip() for x in (t.get("tags") or "").split(",") if x.strip()}
+
+
+def schedule_grab_check(data: dict[str, Any]) -> str:
+    """
+    Le contrôle d'une prise que Sonarr ou Radarr annonce (webhook « Grab »), en arrière-plan,
+    avant qu'elle ait eu le temps de télécharger. Un pack d'une saison passe par la règle 4,
+    puis par le contrôle des prises (schedule_pack_check) ; toute autre prise de qBittorrent,
+    par le contrôle des prises seul. Rend « pack » ou « grab » selon ce qui est lancé, « » sinon.
+    """
+    if schedule_pack_check(data):
+        return "pack"
+    arr = "sonarr" if isinstance(data.get("series"), dict) else "radarr" if isinstance(data.get("movie"), dict) else ""
+    if not arr:
+        return ""
+    url, cle = _arr_conf(arr)
+    media = data["series"] if arr == "sonarr" else data["movie"]
+    release = data.get("release") if isinstance(data.get("release"), dict) else {}
+    titre = release.get("releaseTitle") or ""
+    dl = (data.get("downloadId") or "").lower().strip()
+    episodes = [e["id"] for e in data.get("episodes") or [] if isinstance(e, dict) and e.get("id")]
+    if not (url and cle) or not media.get("id") or not dl or not titre or (arr == "sonarr" and not episodes):
+        return ""
+    if (data.get("downloadClientType") or "").lower() != "qbittorrent":
+        return ""
+    threading.Thread(target=_run_grab_check, args=(arr, media["id"], episodes, dl, titre), daemon=True).start()
+    return "grab"
+
+
+def _run_grab_check(arr: str, media_id: int, episodes: Iterable[int], dl: str, titre: str, **options: Any) -> None:
+    try:
+        check_grab(arr, media_id, episodes, dl, titre, **options)
+    except Exception as e:
+        log.error("  ⚠ [%s] [%s] %s : contrôle de la prise en erreur (%s)", _REGLE_PRISES, arr, titre, e)
+        _assist_record(dl.lower(), arr, titre, "grab-error", str(e), _prises_simulees(), 7)
+
+
+def check_grab(arr: str, media_id: int, episodes: Iterable[int], dl: str, titre: str, *,
+               attente: float = _PACK_METADATA_WAIT, detrompeur: bool = True, dry_run: bool | None = None,
+               ctx: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
+    """
+    Règle 7, le contrôle d'une prise (voir plus haut). `episodes` : ceux que Sonarr attache
+    à la prise ; aucun pour un film. Seules comptent les vidéos à télécharger : celles que
+    l'outil a déjà écartées ne sont plus de la prise. `attente` : le temps laissé à un magnet
+    pour recevoir ses métadonnées. `detrompeur` : False quand la règle 4 vient de le passer.
+    En simulation du détrompeur, ce qu'il aurait retiré est noté à part, et la portée décide
+    comme s'il n'avait rien dit. Rend (verdict, journalisé maintenant) ; `sortie` dans le
+    verdict dit que la prise vient de sortir de la file.
+    """
+    dry = _prises_simulees() if dry_run is None else dry_run
+    dl = dl.lower()
+    url, cle = _arr_conf(arr)
+    ctx = {} if ctx is None else ctx
+    attendus = set(episodes)
+    verdict: dict[str, Any] = {"arr": arr, "download_id": dl, "title": titre, "stage": "grab"}
+
+    def fin(decision: str, details: str, signe: str = "⏭") -> tuple[dict[str, Any], bool]:
+        verdict.update(decision=decision, reason=details)
+        # Une prise en attente n'est journalisée qu'une fois par jour : le passage horaire la reprend.
+        if decision == "grab-wait" and _assist_seen(dl, decision, dry):
+            return verdict, False
+        _assist_record(dl, arr, titre, decision, details, dry, 7)
+        _assist_log(_REGLE_PRISES, signe, arr, titre, details, dry)
+        return verdict, True
+
+    def retirer(decision: str, constat: str) -> tuple[dict[str, Any], bool]:
+        details, signe, verdict["sortie"] = _grab_remove(arr, url, cle, media_id, dl, t, constat, dry)
+        return fin(decision, details, signe)
+
+    t, fichiers = _qbit_torrent_entries(dl, attente)
+    if t is None:
+        return fin("grab-wait", "absente de qBittorrent : contrôlée au passage suivant")
+    if "cleanup-linker" in _etiquettes(t):
+        return fin("grab-skip", "ajoutée par l'outil, qui a déjà choisi ses fichiers")
+    if fichiers is None:
+        return fin("grab-wait", "liste des fichiers inconnue (magnet sans métadonnées) : contrôlée au passage suivant")
+    a_telecharger = [f for f in fichiers if (f.get("priority") or 0) > 0]
+    if any(_LECTURE_DISQUE.search(f.get("name") or "") for f in a_telecharger):
+        return fin("grab-skip", "image ou dossier de disque : ses vidéos ne se lisent pas une à une")
+    tailles = {f.get("name") or "": f.get("size") or 0 for f in a_telecharger}
+    videos = _video_names(list(tailles.items()))
+    if not videos:
+        return fin("grab-skip", "aucune vidéo à télécharger : laissée aux autres règles")
+    fiche = _arr_request("GET", url, cle, f"{'movie' if arr == 'radarr' else 'series'}/{media_id}") or {}
+    if not fiche.get("id"):
+        return fin("grab-wait", f"média {media_id} introuvable dans {arr.capitalize()} : contrôlée au passage suivant")
+
+    doute = ""
+    if detrompeur:
+        detrompe = _detrompeur(arr, fiche, [titre, t.get("name") or ""], ctx, videos=videos,
+                               publie=_grab_publie(url, cle, dl))
+        if detrompe.sens == "inconnu":
+            return fin("grab-wait", f"détrompeur : {detrompe.raison} ; contrôlée au passage suivant")
+        autre = detrompe.raison if detrompe.sens == "autre" else detrompe.sans_titre
+        if autre and IMPORT_ASSIST_DETROMPEUR_DRY_RUN:
+            _detrompe_note(dl, arr, titre, 7, f"{autre} → serait retirée de la file en liste noire, et mise en corbeille",
+                           _REGLE_PRISES)
+        elif autre:
+            return retirer("grab-wrong", f"détrompeur : {autre}")
+        if detrompe.sens == "ambigu":
+            doute = f" ; détrompeur : {detrompe.raison}, à voir à la main"
+
+    # La portée : ce que la prise doit apporter, face à ses vidéos.
+    k = max(len(attendus), 1) if arr == "sonarr" else 1
+    n = len(videos)
+    constat = f"{n} vidéo{'s' if n > 1 else ''} pour " + (
+        f"{k} épisode{'s' if k > 1 else ''}" if arr == "sonarr" else "un film")
+    large = n > 2 * k + _PRISE_MARGE
+    if not large and (arr == "sonarr" or n == 1):
+        if doute:
+            return fin("grab-doubt", f"{constat}, dans sa portée{doute}", "⚠")
+        return fin("grab-ok", f"{constat} : dans sa portée", "✓")
+    if n > _PACK_MAX_FILES:
+        return retirer("grab-oversize", f"{constat}, trop pour être lues une à une : la prise dépasse de loin "
+                                        f"ce qu'elle doit apporter{doute}")
+    garder, autres, note = _grab_scope(arr, url, cle, fiche, attendus, videos, tailles, ctx)
+    if not garder and arr == "radarr":
+        return retirer("grab-wrong", f"{constat}{note}{doute}")
+    if not garder:
+        return retirer("grab-oversize", f"{constat}, aucune n'apporte ce que la prise doit apporter{doute}")
+    details = f"{constat}, {len(garder)} utile{'s' if len(garder) > 1 else ''}{note}"
+    if not autres or not large:
+        return fin("grab-ok", f"{details} : {'dans sa portée' if autres else 'toutes servent'}{doute}",
+                   "⚠" if doute else "✓")
+    a_sauter = [f for f in a_telecharger if (f.get("name") or "") in set(autres) and (f.get("progress") or 0) < 1]
+    if not a_sauter:
+        return fin("grab-ok", f"{details} : les autres sont déjà téléchargées{doute}", "⚠" if doute else "✓")
+    if dry:
+        return fin("grab-trimmed", f"{details} → les {len(a_sauter)} autres ne seraient pas téléchargées{doute}",
+                   "⚠" if doute else "✓")
+    _qbit_skip_files(dl, [f["index"] for f in a_sauter])
+    return fin("grab-trimmed", f"{details} → les {len(a_sauter)} autres ne sont pas téléchargées{doute}",
+               "⚠" if doute else "✓")
+
+
+def _grab_scope(arr: str, url: str, cle: str, fiche: dict[str, Any], attendus: set[int], videos: list[str],
+                tailles: dict[str, int], ctx: dict[str, Any]) -> tuple[list[str], list[str], str]:
+    """
+    Les vidéos d'une prise qui apportent ce qu'elle doit apporter, les autres, et une note
+    pour le compte rendu.
+
+    Sonarr importe chaque vidéo d'un torrent qui en a plusieurs d'après son seul nom, et
+    seulement les épisodes attachés à la prise : une vidéo est utile si son parseur, ou la
+    lecture propre quand elle agit, y lit l'un d'eux, ou un épisode attendu de la série
+    (surveillé, diffusé, sans fichier), que les saisons trouées prendront sur le disque pour
+    une série demandée dans Seerr. Les autres, rejetées à l'import, ne servent à rien.
+
+    Radarr range chaque vidéo sous la prise, quel que soit son nom, puis n'en importe qu'une :
+    la meilleure, puis la plus grande (ImportApprovedMovie). À qualité égale, comme d'ordinaire
+    dans un même torrent, c'est la plus grande. Une vidéo est de ce film s'il la range sous ce
+    film à la lecture de son seul nom (/parse), ou si, rangée sous aucun, son nom en porte un
+    titre. La prise sert si la plus grande en est une, ou, quand aucune n'en est, si la plus
+    grande n'est rangée sous aucun autre film : ce peut être le film, sous un nom qu'il ne lit
+    pas (« title_t00.mkv »). Sinon, Radarr importerait autre chose que ce film : rien n'est
+    gardé, et la note dit pourquoi. Une vidéo de ce film n'est jamais écartée : la meilleure
+    qualité de Radarr peut être la plus petite. Une vidéo écartée en partage parfois un
+    morceau avec une gardée : qBittorrent l'écrit alors en partie, à sa taille entière sur
+    le disque. Elle n'est pas plus grande pour autant que la vidéo que Radarr importera.
+    """
+    if arr == "sonarr":
+        episodes = _arr_request("GET", url, cle, "episode", params={"seriesId": fiche["id"]}) or []
+        utiles = attendus | _episodes_wanted(episodes)
+        saison = min((e.get("seasonNumber") or 0 for e in episodes if e["id"] in attendus), default=1)
+        par_video = _pack_file_episodes(url, cle, fiche["id"], saison, episodes, videos,
+                                        propre=not IMPORT_ASSIST_LECTURE_DRY_RUN, toutes=True, cache={},
+                                        tailles=tailles, titres=_id_titres("sonarr", fiche, ctx))
+        garder = [v for v in videos if par_video.get(v, set()) & utiles]
+        return garder, [v for v in videos if v not in garder], ""
+    titres = _id_titres("radarr", fiche, ctx)
+    garder: list[str] = []
+    autres: dict[str, dict[str, Any]] = {}  # vidéo → le film sous lequel Radarr la range
+    for v in videos:
+        base = os.path.basename(v)
+        film = (_arr_request("GET", url, cle, "parse", params={"title": base}) or {}).get("movie") or {}
+        if film.get("id") == fiche["id"] or (not film.get("id") and _lire_titres(titres, _facons_nom(base))):
+            garder.append(v)
+        elif film.get("id"):
+            autres[v] = film
+    # À taille égale, une vidéo de ce film d'abord : rien ne dit que Radarr en prendrait une autre.
+    choix = max(videos, key=lambda v: (tailles.get(v, 0), v in garder))
+    nom = os.path.basename(choix)
+    if choix in garder:
+        return garder, [v for v in videos if v not in garder], f" (Radarr importera la plus grande, « {nom} »)"
+    if choix in autres:
+        film = autres[choix]
+        return [], videos, (f" : Radarr importerait la plus grande, « {nom} », qu'il range sous "
+                            f"{film.get('title')} ({film.get('year')})")
+    if garder:
+        return [], videos, (f" : Radarr importerait la plus grande, « {nom} », qui ne se lit pas comme ce film, "
+                            f"et non « {os.path.basename(garder[0])} »")
+    return ([choix], [v for v in videos if v != choix],
+            f" (aucune ne se lit comme ce film : Radarr importera la plus grande, « {nom} », "
+            "qu'il ne range sous aucun autre)")
+
+
+def _grab_remove(arr: str, url: str, cle: str, media_id: int, dl: str, t: dict[str, Any], constat: str,
+                 dry: bool) -> tuple[str, str, bool]:
+    """
+    Une prise qui ne sert pas ce média sort de la file de l'*arr en liste noire, pour ce
+    média seulement, sans nouvelle recherche ; son torrent part en corbeille, arrêté, sauf
+    un privé entamé (hit-and-run) ou un fini, qui continuent de seeder (_must_seed). Rend
+    (compte rendu, signe, sortie de la file).
+    """
+    if dry:
+        return f"{constat} → serait retirée de la file en liste noire, et mise en corbeille", "⚠", False
+    t = _qbit_info(dl) or t
+    seeder = _must_seed(t)
+    if not seeder:
+        _qbit_post("stop", {"hashes": dl})  # tout de suite : elle ne télécharge plus rien
+    nom_arr = arr.capitalize()
+    try:
+        retiree = _arr_blocklist(arr, url, cle, media_id, dl)
+        details = f"{constat} → " + ("retirée de la file en liste noire" if retiree else f"absente de la file {nom_arr}")
+    except Exception as e:
+        details = f"{constat} → sortie de la file {nom_arr} impossible ({e})"
+        log.error("  ⚠ [%s] [%s] %s : sortie de la file impossible (%s)", _REGLE_PRISES, arr, t.get("name") or dl, e)
+    if _assist_trash(t, arreter=not seeder):
+        details += ", en corbeille" + ("" if seeder else ", arrêtée")
+    else:
+        details += (", laissée dans sa catégorie" + ("" if seeder else ", arrêtée")
+                    + " : son dossier est aussi celui d'un autre torrent")
+    return details, "✓", True
+
+
+def _prise_jugee(dl: str, dry: bool) -> bool:
+    """Le contrôle de cette prise est-il clos dans ce mode, ou en erreur depuis moins d'un jour ?"""
+    with _db_lock:
+        with get_db() as conn:
+            clos = conn.execute(
+                f"SELECT 1 FROM assist_log WHERE download_id = ? AND dry_run = ? "
+                f"AND decision IN ({','.join('?' * len(_PRISE_VERDICTS))})",
+                (dl, int(dry), *_PRISE_VERDICTS),
+            ).fetchone() is not None
+    return clos or _assist_seen(dl, "grab-error", dry)
+
+
+def run_grab_sweep(en_cours: list[tuple[str, str, str, dict[str, list[dict[str, Any]]]]],
+                   ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int, set[str]]:
+    """
+    Règle 7, le contrôle des prises sur la file : les téléchargements en cours qu'aucun
+    contrôle n'a jugés — pris pendant un arrêt du service, avant que l'*arr envoie ses
+    prises, ou magnet resté sans métadonnées. Ni ceux de moins de _PRISE_DELAI, que le
+    contrôle lancé par leur webhook juge encore, ni ceux que l'outil a ajoutés lui-même. Au
+    plus _PRISES_MAX_PAR_PASSAGE, les plus anciens d'abord. Rend (verdicts, journalisés
+    maintenant, téléchargements sortis de la file), ces derniers pour la règle 6.
+    """
+    dry = ctx["apercu"] or _prises_simulees()
+    maintenant = time.time()
+    a_voir: list[tuple[float, str, str, list[dict[str, Any]]]] = []
+    for arr, _, _, par_dl in en_cours:
+        for dl, records in par_dl.items():
+            t = ctx["torrents"].get(dl)
+            media = records[0].get("movieId" if arr == "radarr" else "seriesId")
+            if (t is None or not media or "cleanup-linker" in _etiquettes(t)
+                    or maintenant - (t.get("added_on") or 0) < _PRISE_DELAI or _prise_jugee(dl, dry)):
+                continue
+            a_voir.append((t.get("added_on") or 0, arr, dl, records))
+    a_voir.sort(key=lambda x: x[0])
+    verdicts: list[dict[str, Any]] = []
+    nouveaux = 0
+    sortis: set[str] = set()
+    for _, arr, dl, records in a_voir[:_PRISES_MAX_PAR_PASSAGE]:
+        titre = records[0].get("title") or dl
+        media = records[0].get("movieId") if arr == "radarr" else records[0].get("seriesId")
+        episodes = {r["episodeId"] for r in records if r.get("episodeId")} if arr == "sonarr" else set()
+        try:
+            verdict, nouveau = check_grab(arr, media, episodes, dl, titre, attente=0, dry_run=dry, ctx=ctx)
+        except Exception as e:
+            # Une prise en erreur n'empêche pas de contrôler les suivantes ; elle est reprise dans un jour.
+            log.error("  ⚠ [%s] [%s] %s : contrôle de la prise en erreur (%s)", _REGLE_PRISES, arr, titre, e)
+            _assist_record(dl, arr, titre, "grab-error", str(e), dry, 7)
+            verdict, nouveau = {"arr": arr, "download_id": dl, "title": titre, "decision": "grab-error",
+                                "reason": str(e)}, True
+        verdicts.append(verdict)
+        nouveaux += nouveau
+        if verdict.get("sortie"):
+            sortis.add(dl)
+    if len(a_voir) > _PRISES_MAX_PAR_PASSAGE:
+        log.info("  [%s] %d autre(s) prise(s) seront contrôlées au passage suivant", _REGLE_PRISES,
+                 len(a_voir) - _PRISES_MAX_PAR_PASSAGE)
+    return verdicts, nouveaux, sortis
 
 
 def _pack_after_import(
@@ -6527,6 +6892,16 @@ def _qbit_torrent_files(
     Le torrent et ses fichiers (chemin relatif, taille). Les fichiers valent None
     tant que qBittorrent n'a pas les métadonnées : un magnet les tient des pairs.
     """
+    t, fichiers = _qbit_torrent_entries(dl, attente)
+    return t, None if fichiers is None else [(f.get("name") or "", f.get("size") or 0) for f in fichiers]
+
+
+def _qbit_torrent_entries(dl: str, attente: float) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None]:
+    """
+    Comme _qbit_torrent_files, avec chaque fichier tel que qBittorrent le donne : chemin
+    relatif (`name`), taille, progression, priorité (0 : à ne pas télécharger), et son
+    `index`, sa position s'il n'en a pas. Attend au plus `attente` secondes les métadonnées.
+    """
     fin = time.time() + attente
     with qbit_session() as s:
         while True:
@@ -6537,7 +6912,7 @@ def _qbit_torrent_files(
             if t is not None and t.get("has_metadata", True):
                 r = s.get(f"{QBIT_URL}/api/v2/torrents/files", params={"hash": dl}, timeout=10)
                 r.raise_for_status()
-                fichiers = [(f.get("name") or "", f.get("size") or 0) for f in r.json() or []]
+                fichiers = [dict(f, index=f.get("index", i)) for i, f in enumerate(r.json() or [])]
                 if fichiers:
                     return t, fichiers
             if time.time() >= fin:
@@ -6557,6 +6932,11 @@ def _qbit_post(action: str, data: dict[str, str]) -> None:
     with qbit_session() as s:
         r = s.post(f"{QBIT_URL}/api/v2/torrents/{action}", data=data, timeout=10)
         r.raise_for_status()
+
+
+def _qbit_skip_files(dl: str, index: Iterable[int]) -> None:
+    """Ces fichiers du torrent (leur `index`) passent en « ne pas télécharger »."""
+    _qbit_post("filePrio", {"hash": dl, "id": "|".join(str(i) for i in index), "priority": "0"})
 
 
 def _qbit_restart(dl: str) -> None:
@@ -6624,10 +7004,20 @@ def _sonarr_blocklist(url: str, cle: str, serie_id: int, dl: str) -> bool:
     dans le client, ni nouvelle recherche — le pack complet est déjà là.
     Retourne False s'il n'apparaît pas dans la file.
     """
+    return _arr_blocklist("sonarr", url, cle, serie_id, dl)
+
+
+def _arr_blocklist(arr: str, url: str, cle: str, media_id: int, dl: str) -> bool:
+    """
+    Comme _sonarr_blocklist, pour Sonarr ou Radarr : la release va en liste noire pour ce
+    média seulement, sans suppression dans le client ni nouvelle recherche. Retourne False
+    si le téléchargement n'apparaît pas dans la file.
+    """
+    param = {"movieId": media_id} if arr == "radarr" else {"seriesId": media_id}
     for essai in range(3):
         if essai:
-            time.sleep(10)  # Sonarr rafraîchit sa file quelques secondes après le grab
-        ids = [q["id"] for q in _arr_request("GET", url, cle, "queue/details", params={"seriesId": serie_id}) or []
+            time.sleep(10)  # l'*arr rafraîchit sa file quelques secondes après le grab
+        ids = [q["id"] for q in _arr_request("GET", url, cle, "queue/details", params=param) or []
                if (q.get("downloadId") or "").lower() == dl]
         if ids:
             _arr_request("DELETE", url, cle, f"queue/{ids[0]}",
@@ -6795,6 +7185,14 @@ def _pack_replacement(h: str, colonne: str = "new_hash") -> sqlite3.Row | None:
 # connue, fait douter sans condamner : un nom se trompe parfois d'année (« Interstella
 # 5555 (2001) », l'album).
 #
+# L'*arr rattache aussi une release par l'identifiant que lui donne l'indexeur, sans aucun
+# titre. Le 10 décembre 2026, Radarr a pris Ray.2004, le film de 2004, pour Ray Gunn
+# (2026) : DigitalCore lui donnait l'identifiant IMDb de Ray Gunn. Un nom qui ne porte
+# aucun titre du média désigne une autre œuvre s'il porte une année qui n'est pas la
+# sienne, ou s'il est publié plus d'un an avant sa sortie, et que l'*arr lui-même ne le
+# lit pas comme ce média. Ce jugement appartient au contrôle des prises : tant qu'il
+# simule, le verdict reste « rien », avec la raison qu'il aurait donnée (`sans_titre`).
+#
 # Verdicts : « oeuvre » (ce média), « autre » (une autre œuvre), « ambigu » (rien ne les
 # départage), « rien » (aucun titre du média dans le nom), « inconnu » (Seerr ne répond pas).
 
@@ -6816,6 +7214,9 @@ _DETROMPEUR_RECENT = 3 * 365 * 86400
 _DETROMPEUR_PART_VOTES = 0.1
 # Une série encore en production peut ajouter une saison à son total d'épisodes.
 _DETROMPEUR_A_VENIR = 13
+# Vidéos lues au plus pour savoir si l'une porte un titre du média, quand aucun nom de la
+# release n'en porte : au-delà, le nom des premières suffit.
+_DETROMPEUR_SANS_TITRE_VIDEOS = 100
 # Les parties d'un film, pas des épisodes : « CD1 », « Disc 2 », « Part 1 », « Vol. 2 ».
 _DETROMPEUR_PARTIES = re.compile(r"(?<![a-z])(?:cd|dis[ck]|disque|part|partie|vol(?:ume)?)[\s._-]*\d",
                                  re.IGNORECASE)
@@ -6844,6 +7245,9 @@ class _Verdict(NamedTuple):
     """Le jugement du détrompeur sur une release (voir plus haut)."""
     sens: str  # « oeuvre », « autre », « ambigu », « rien » ou « inconnu »
     raison: str
+    # Aucun titre du média dans les noms, et de quoi dire qu'ils désignent une autre œuvre : pourquoi
+    # (_detrompeur). Le verdict est alors « autre », ou « rien » tant que le contrôle des prises simule.
+    sans_titre: str = ""
 
 
 class _Lecture(NamedTuple):
@@ -7494,6 +7898,12 @@ def _detrompeur(arr: str, media: dict[str, Any], noms: Iterable[str], ctx: dict[
     au nombre d'épisodes de la sienne, et pas à celui de la saison du média, ni dans Sonarr
     ni dans TMDB : le pack « Ranma.1-2.S01…-TFA » finit à l'épisode 12, comme la saison 1
     du remake de 2024 ; celle de la série de 1989 en compte 18.
+
+    Quand aucun nom ni aucune vidéo ne porte de titre du média, un nom désigne encore une
+    autre œuvre s'il porte une année hors des siennes, à un an près, ou s'il est publié
+    plus d'un an avant sa sortie, et que l'*arr ne le lit pas comme ce média (_lu_par_l_arr) :
+    « autre », ou « rien » avec cette raison (`sans_titre`) tant que le contrôle des prises
+    simule. Voir plus haut, Ray.2004.
     """
     noms = list(dict.fromkeys(n for n in noms if n))
     homonymes = _homonymes(arr, media, ctx)
@@ -7630,20 +8040,66 @@ def _detrompeur(arr: str, media: dict[str, Any], noms: Iterable[str], ctx: dict[
         return _Verdict("oeuvre", f"« {nom} » désigne {nom_media}"
                         + (f" ; écarté(s) : {' ; '.join(ecartees[:2])}" if ecartees else ""))
 
+    def sans_titre(nom: str) -> str:
+        """Pourquoi ce nom, qui ne porte aucun titre du média, en désigne une autre œuvre ; « » si rien ne le dit."""
+        annees = [int(m) for m in _facons_nom(nom)[0][1] if _ID_ANNEE.fullmatch(m)]
+        if publie_le and sortie and publie_le < sortie - _DETROMPEUR_AVANCE_MEDIA:
+            pourquoi = f", et elle est publiée le {_jour(publie_le)}, plus d'un an avant sa sortie ({_jour(sortie)})"
+        elif debut and annees and not any(debut - 1 <= a <= fin + 1 for a in annees):
+            pourquoi = f", mais l'année {annees[0]}, qui n'est pas la sienne"
+        else:
+            return ""
+        if _lu_par_l_arr(arr, media, nom, ctx):
+            return ""
+        return (f"« {nom} » ne porte aucun titre de {nom_media}{pourquoi} : {arr.capitalize()} ne la lit pas "
+                f"comme {'ce film' if arr == 'radarr' else 'cette série'}")
+
     verdicts = [juger(n) for n in noms]
     for sens in ("autre", "inconnu", "oeuvre", "ambigu"):
         trouve = next((v for v in verdicts if v.sens == sens), None)
         if trouve:
             return trouve
+    # Aucun nom ne porte de titre du média : l'un d'eux peut encore désigner une autre œuvre,
+    # si aucune vidéo n'en porte non plus.
+    if not any(_lire_titres(titres, _facons_nom(os.path.basename(v)))
+               for v in videos[:_DETROMPEUR_SANS_TITRE_VIDEOS]):
+        for nom, verdict in zip(noms, verdicts, strict=True):
+            pourquoi = sans_titre(nom)
+            if pourquoi and _prises_simulees():
+                return verdict._replace(sans_titre=pourquoi)
+            if pourquoi:
+                return _Verdict("autre", pourquoi, pourquoi)
     return verdicts[0] if verdicts else _Verdict("rien", f"aucun nom à lire pour {nom_media}")
 
 
-def _detrompe_note(cle: str, arr: str, titre: str, regle: int, details: str) -> None:
-    """En simulation, ce que le détrompeur aurait changé : journalisé à part, une fois par période."""
+def _lu_par_l_arr(arr: str, media: dict[str, Any], nom: str, ctx: dict[str, Any]) -> bool:
+    """
+    L'*arr lit-il ce nom comme ce média, par son titre seul (/parse) ? Dans le doute, oui :
+    fiche sans identifiant, *arr injoignable. Lu une fois par passage.
+    """
+    if not media.get("id"):
+        return True
+    garde = ctx.setdefault("detrompeur_lectures", {})
+    if (arr, nom) not in garde:
+        url, cle = _arr_conf(arr)
+        try:
+            p = _arr_request("GET", url, cle, "parse", params={"title": nom}) or {}
+        except Exception as e:
+            log.warning("  %s ne lit pas « %s » (%s)", arr.capitalize(), nom, e)
+            return True
+        garde[(arr, nom)] = (p.get("movie" if arr == "radarr" else "series") or {}).get("id")
+    return garde[(arr, nom)] == media["id"]
+
+
+def _detrompe_note(cle: str, arr: str, titre: str, regle: int, details: str, nom: str = "") -> None:
+    """
+    En simulation, ce que le détrompeur aurait changé : journalisé à part, une fois par
+    période. `nom` : celui de la règle dans les logs, s'il n'est pas le sien (_REGLE_PRISES).
+    """
     if _assist_seen(cle, "detrompe", True):
         return
     _assist_record(cle, arr, titre, "detrompe", details, True, regle)
-    _assist_log(regle, "⚠", arr, titre, f"détrompeur : {details}", True)
+    _assist_log(nom or regle, "⚠", arr, titre, f"détrompeur : {details}", True)
 
 
 def _grab_publie(url: str, cle: str, dl: str) -> str:
@@ -7710,12 +8166,24 @@ def _series_titles(url: str, cle: str, serie: dict[str, Any], saison: int, relea
 
 
 def _dead_waiting(dl: str, torrents: dict[str, dict[str, Any]], maintenant: float) -> bool:
-    """Ce téléchargement est-il mort, sans autre version trouvée par la règle 6 ces derniers jours ?"""
+    """
+    Ce téléchargement est-il mort, sans autre version trouvée par la règle 6 ces derniers jours ?
+    Une course rend son verdict au nom de son original, encore en file : il vaut pour chacun de
+    ses téléchargements, morts eux aussi. Mushi-Shi S02, jusqu'au 18 décembre 2026 : la version
+    prise en plus d'un pack mort, morte à son tour, n'avait jamais de verdict à elle ; elle
+    tenait les épisodes 11 à 20, et les saisons trouées ne les examinaient plus.
+    """
     t = torrents.get(dl)
     inactif = _dead_since(t, maintenant)
     if inactif is None or inactif < _dead_threshold(t, True):
         return False
-    return any(_assist_recent(dl, ("dead-wait",), simulation, _TROUS_REPRISE) for simulation in (False, True))
+    course = {dl}
+    for c in _races():
+        hashes = set(json.loads(c["hashes"])) | {c["original"]}
+        if dl in hashes:
+            course |= hashes
+    return any(_assist_recent(h, ("dead-wait",), simulation, _TROUS_REPRISE)
+               for h in sorted(course) for simulation in (False, True))
 
 
 def _holes_pending(serie_id: int, saison: int, torrents: dict[str, dict[str, Any]],
@@ -9298,10 +9766,10 @@ def webhook():
         return jsonify({"moved": moved, "event": "DownloadUpgrade", "rows": indexed})
 
     elif event == "Grab":
-        # Règle 4 : un pack de saison vient d'être pris. Sa liste de fichiers est
-        # vérifiée tout de suite, avant qu'il ait eu le temps de télécharger.
-        lance = schedule_pack_check(data)
-        return jsonify({"status": "pack check started" if lance else "ignored", "event": event})
+        # Règles 4 et 7 : une prise vient d'être faite. Sa liste de fichiers est
+        # vérifiée tout de suite, avant qu'elle ait eu le temps de télécharger.
+        lance = schedule_grab_check(data)
+        return jsonify({"status": f"{lance} check started" if lance else "ignored", "event": event})
 
     elif event == "ManualInteractionRequired":
         # L'*arr vient de bloquer un import : titre non reconnu, grab rattaché par
