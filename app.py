@@ -5223,12 +5223,11 @@ def _pack_wrong_work(url: str, cle: str, serie_id: int, saison: int, dl: str, ti
 # ── Règle 7 : contrôle des prises ────────────────────────────────────────────
 #
 # Rien ne contrôlait les prises de Sonarr et de Radarr, hormis les packs d'une saison
-# (règle 4). Le même mois, trois prises automatiques ont mal tourné : l'intégrale de
+# (règle 4). En moins d'un mois, deux prises automatiques ont mal tourné : l'intégrale de
 # Pokémon (1 149 vidéos, 584 Go) prise pour l'épisode S01E18 par la recherche de nuit de
 # Sonarr, le 23 novembre 2026 ; Ray.2004 pris pour Ray Gunn par celle de Radarr, le 10
-# décembre (_detrompeur) ; un épisode de la saison 2 de Solo Leveling pris pour un de la
-# saison 3. Chaque prise passe par deux contrôles, à son webhook « Grab » et, pour celles
-# qu'il n'a pas vues, au passage horaire (run_grab_sweep) :
+# décembre (_detrompeur). Chaque prise passe par deux contrôles, à son webhook « Grab »
+# et, pour celles qu'il n'a pas vues, au passage horaire (run_grab_sweep) :
 #   1. le détrompeur : désigne-t-elle ce média ?
 #   2. la portée : ses vidéos apportent-elles ce qu'elle doit apporter, une fois lues comme
 #      l'*arr les lira à l'import ? Sonarr lit chaque vidéo par son nom, et n'importe que les
