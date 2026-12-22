@@ -192,3 +192,42 @@ def test_erreur_avant_tout_changement(qb, monkeypatch):
     resultat = app.global_trash(["/x"], "test", "suppression", False)
     assert resultat["resume"] == "erreur, rien n'a été fait : qBittorrent injoignable"
     assert resultat["moved"] == 0
+
+
+# ── Un torrent de corbeille par dossier, même quand le précédent ne liste qu'un fichier ──
+
+def vue(torrents, listes, dossiers, dossier_corbeille):
+    """Une vue de qBittorrent sans réseau : ses torrents, et leurs listes de fichiers, déjà lues."""
+    v = object.__new__(app._QbitVue)
+    v.s = None
+    v.torrents = {t["hash"]: t for t in torrents}
+    v.dossiers = set(dossiers)
+    v.dossier_corbeille = dossier_corbeille
+    v.racines = {}
+    for h, t in v.torrents.items():
+        v.racines.setdefault(app.torrent_root(t), []).append(h)
+    v._listes = {h: set(fichiers) for h, fichiers in listes.items()}
+    v._tenants = {}
+    return v
+
+
+def test_le_torrent_de_corbeille_d_un_seul_fichier_est_repris(tmp_path):
+    """
+    Orb, le 21 décembre 2026 : qBittorrent donne pour racine à un torrent d'un seul fichier ce fichier, pas son
+    dossier. Le torrent de corbeille du premier épisode est repris par celui du suivant, au lieu d'en avoir un par
+    épisode. Celui d'un dossier voisin, dont le nom commence pareil, ne l'est pas.
+    """
+    telechargements = str(tmp_path / "Downloads")
+    racine, (e01, e02, _) = release(telechargements)
+    ancien = {"hash": "a" * 40, "name": app._CORBEILLE_PREFIXE + RELEASE, "category": app.TARGET_CAT,
+              "tags": app._CORBEILLE_TAG, "save_path": telechargements, "content_path": e01}
+    voisin = {"hash": "b" * 40, "name": app._CORBEILLE_PREFIXE + RELEASE + " 2", "category": app.TARGET_CAT,
+              "tags": app._CORBEILLE_TAG, "save_path": telechargements, "content_path": racine + " 2"}
+    v = vue([ancien, voisin], {ancien["hash"]: [e01], voisin["hash"]: []}, {telechargements},
+            os.path.join(telechargements, app.TARGET_CAT))
+    assert v.corbeilles_de(racine) == [ancien["hash"]]
+    p = app._plan_vide([e02])
+    app._trash_finish(p, v, None, {e02}, set(), {}, {}, set(), {}, {})
+    (c,) = p["corbeilles"]
+    assert c["racine"] == racine and c["remplace"] == [ancien["hash"]] and c["fusion"] == 1
+    assert {e01, e02} <= set(c["fichiers"])

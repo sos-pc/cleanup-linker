@@ -1,6 +1,6 @@
 """
-Règle 7, contrôle des prises : chaque prise de Sonarr et de Radarr passe par le détrompeur, puis par la portée de
-son torrent. Et le jugement « sans titre » du détrompeur (Ray.2004, pris pour Ray Gunn).
+Règle 7, contrôle des prises : chaque prise de Sonarr et de Radarr passe par le détrompeur, la langue réelle, puis par
+la portée de son torrent. Et le jugement « sans titre » du détrompeur (Ray.2004, pris pour Ray Gunn).
 """
 import json
 import time
@@ -14,11 +14,12 @@ from faux import FilsImmediats, Rep, faux_arr
 DL = "d" * 40
 
 
-def actif(monkeypatch, prises=True, detrompeur=True):
-    """Le contrôle des prises (et la règle 7) agit ; le détrompeur aussi, sauf demande."""
+def actif(monkeypatch, prises=True, detrompeur=True, langue=True):
+    """Le contrôle des prises (et la règle 7) agit ; le détrompeur et la langue réelle aussi, sauf demande."""
     monkeypatch.setattr(app, "IMPORT_ASSIST_INUTILE_DRY_RUN", not prises)
     monkeypatch.setattr(app, "IMPORT_ASSIST_PRISES_DRY_RUN", not prises)
     monkeypatch.setattr(app, "IMPORT_ASSIST_DETROMPEUR_DRY_RUN", not detrompeur)
+    monkeypatch.setattr(app, "IMPORT_ASSIST_LANGUE_REELLE_DRY_RUN", not langue)
 
 
 def journal():
@@ -414,6 +415,296 @@ def test_seules_les_videos_a_telecharger_comptent(monkeypatch):
     assert verdict["decision"] == "grab-ok" and "1 vidéo pour 1 épisode" in verdict["reason"]
 
 
+# ── Contrôle d'une prise : la langue réelle ──────────────────────────────────
+#
+# Les formats et le profil 7 (testtesttest) de Sonarr tels qu'ils sont sur le NAS le 2026-12-22, réduits à ceux qui
+# comptent ici ; Opti et 4K pour Radarr. Orb : la VOSTFR Tsundere-Raws (680) a remplacé, le 21 décembre 2026, des
+# épisodes iVy (80) qui avaient déjà des sous-titres français.
+
+JAPONAIS, ANGLAIS, FRANCAIS = 8, 1, 2
+Q_WEB, Q_BLURAY, Q_2160, Q_REMUX = 3, 7, 19, 31
+NOMS_Q = {Q_WEB: "WEBDL-1080p", Q_BLURAY: "Bluray-1080p", Q_2160: "Bluray-2160p", Q_REMUX: "Remux-2160p"}
+VOSTFR_RE, SUBFR_RE = r"\b(VOST.*?FR(E|A)?)\b", r"\b(SUBFR(A|ENCH)?)\b"
+
+
+def condition(sorte, valeur, negate=False, requise=False, sauf=False):
+    champs = [{"name": "value", "value": valeur}]
+    if sorte == "LanguageSpecification":
+        champs.append({"name": "exceptLanguage", "value": sauf})
+    return {"implementation": sorte, "negate": negate, "required": requise, "fields": champs}
+
+
+FORMATS = [
+    {"id": 1, "name": "Not French", "specifications": [
+        condition("LanguageSpecification", FRANCAIS, requise=True, sauf=True),
+        condition("LanguageSpecification", FRANCAIS, negate=True, requise=True)]},
+    {"id": 16, "name": "Language: Original + French", "specifications": [
+        condition("LanguageSpecification", -2, requise=True), condition("LanguageSpecification", FRANCAIS, requise=True)]},
+    {"id": 17, "name": "VOSTFR", "specifications": [
+        condition("ReleaseTitleSpecification", VOSTFR_RE), condition("ReleaseTitleSpecification", SUBFR_RE)]},
+    {"id": 19, "name": "MULTi", "specifications": [
+        condition("ReleaseTitleSpecification", r"\b(Multi)(?![ ._-]?sub(s)?)(\b|\d)", requise=True)]},
+    {"id": 31, "name": "Opti · Audio français", "specifications": [condition("LanguageSpecification", FRANCAIS)]},
+    {"id": 32, "name": "Opti · VOSTFR seul", "specifications": [
+        condition("ReleaseTitleSpecification", VOSTFR_RE), condition("ReleaseTitleSpecification", SUBFR_RE),
+        condition("LanguageSpecification", FRANCAIS, negate=True, requise=True)]},
+    {"id": 40, "name": "Hors VF · 1080p", "specifications": [
+        condition("ResolutionSpecification", 1080, requise=True),
+        condition("LanguageSpecification", FRANCAIS, negate=True, requise=True)]},
+]
+NOTES_7 = {1: -20, 16: 150, 17: 100, 19: 75, 31: 1000, 32: 500, 40: 100}
+NOTES_OPTI = {31: 20000, 32: 10000, 40: 100}
+
+
+def profil(notes, coupure=1600, ecart=200, groupes=((Q_WEB, Q_BLURAY, Q_2160, Q_REMUX),)):
+    """Un profil : ses groupes de qualités (le dernier est le seuil), ses notes de formats, son seuil et son écart."""
+    items = [{"id": 1000 + i, "name": f"groupe {i}", "allowed": True,
+              "items": [{"quality": {"id": q, "name": NOMS_Q[q]}, "allowed": True} for q in g]}
+             for i, g in enumerate(groupes)]
+    return {"items": items, "cutoff": 1000 + len(groupes) - 1, "upgradeAllowed": True, "cutoffFormatScore": coupure,
+            "minUpgradeFormatScore": ecart, "formatItems": [{"format": f, "score": n} for f, n in notes.items()]}
+
+
+def en_place(fid, audio="jpn", sous="fre/jpn/jpn", score=80, formats=(1, 40), langues=(JAPONAIS,), qualite=Q_WEB):
+    """Un fichier en place, tel que l'*arr le donne : son jugement (nom) et ses pistes (mediaInfo)."""
+    return {"id": fid, "quality": {"quality": {"id": qualite, "name": NOMS_Q[qualite]}}, "customFormatScore": score,
+            "customFormats": [{"id": i} for i in formats], "languages": [{"id": x} for x in langues],
+            "mediaInfo": {"audioLanguages": audio, "subtitles": sous} if audio is not None else None}
+
+
+ORB = {"id": 480, "title": "Orb", "year": 2024, "alternateTitles": [], "qualityProfileId": 7,
+       "originalLanguage": {"id": JAPONAIS, "name": "Japanese"}}
+EPISODES_ORB = [{"id": 900 + n, "seasonNumber": 1, "episodeNumber": n, "episodeFileId": 9000 + n, "hasFile": True,
+                 "monitored": True, "airDateUtc": "2024-10-05T00:00:00Z"} for n in (1, 2)]
+VOSTFR_ORB = {"qualite_id": None, "qualite": "WEBDL-1080p", "score": 680, "langues": [JAPONAIS],
+              "formats": ["Hors VF · 1080p", "Not French", "Opti · VOSTFR seul", "VOSTFR"]}
+VF_ORB = {"qualite_id": None, "qualite": "WEBDL-1080p", "score": 1810, "langues": [FRANCAIS],
+          "formats": ["Opti · Audio français", "VFF"]}
+
+
+def historique(source="Rss"):
+    grabs = [{"eventType": "grabbed", "date": "2026-12-21T15:55:39Z", "data": {"releaseSource": source}}] if source else []
+    return {"records": grabs}
+
+
+def orb(monkeypatch, fichiers=None, source="Rss", episodes=None, formats=None):
+    """La prise de la saison d'Orb, deux épisodes, face aux fichiers en place."""
+    fichiers = fichiers if fichiers is not None else [en_place(9001), en_place(9002)]
+    routes = {("GET", "series/480"): ORB, ("GET", "episode"): episodes or EPISODES_ORB, ("GET", "episodefile"): fichiers,
+              ("GET", "qualityprofile/7"): profil(NOTES_7), ("GET", "history"): historique(source)}
+    if formats is not False:
+        routes[("GET", "customformat")] = formats or FORMATS
+    return prise(monkeypatch, [video("Orb.S01E01.mkv", 0), video("Orb.S01E02.mkv", 1)], routes)
+
+
+def controle_orb(prise_=VOSTFR_ORB, dry_run=None):
+    return app.check_grab("sonarr", 480, [901, 902], DL, "Orb.S01.VOSTFR.1080p.WEB.AV1-Tsundere-Raws",
+                          dry_run=dry_run, prise=prise_)
+
+
+def test_orb_sans_gain_de_langue(monkeypatch):
+    actif(monkeypatch)
+    notes = orb(monkeypatch)
+    verdict, nouveau = controle_orb()
+    assert nouveau and verdict["decision"] == "grab-lateral" and verdict["sortie"]
+    assert ("sans gain de langue : les 2 fichiers en place ont déjà des sous-titres français, que Sonarr ne voit pas "
+            "à leur nom ; le premier noterait 680 au lieu de 80, la prise (VOSTFR) 680 : elle n'a pas mieux") in verdict["reason"]
+    assert notes["listes"] == [("sonarr", 480)] and notes["post"] == ["stop"] and notes["corbeille"] == [True]
+    assert journal() == [("grab-lateral", 0, 7)]
+
+
+def test_langue_reelle_en_simulation(monkeypatch):
+    """Son interrupteur simule : le retrait est noté à part (« lateral »), la portée décide comme si de rien n'était."""
+    actif(monkeypatch, langue=False)
+    notes = orb(monkeypatch)
+    verdict, _ = controle_orb()
+    assert verdict["decision"] == "grab-ok" and notes["listes"] == notes["corbeille"] == []
+    assert journal() == [("lateral", 1, 7), ("grab-ok", 0, 7)]
+
+
+def test_les_modes_disent_la_langue_reelle(monkeypatch):
+    actif(monkeypatch, langue=False)
+    assert "contrôle des prises ACTIVE, langue réelle en simulation" in app._assist_modes()
+    actif(monkeypatch, prises=False)
+    assert "contrôle des prises en simulation, langue réelle en simulation" in app._assist_modes()
+    actif(monkeypatch)
+    assert "contrôle des prises ACTIVE, langue réelle ACTIVE" in app._assist_modes()
+
+
+def test_langue_reelle_quand_les_prises_simulent(monkeypatch):
+    actif(monkeypatch, prises=False)
+    notes = orb(monkeypatch)
+    verdict, _ = controle_orb()
+    assert verdict["decision"] == "grab-lateral" and "serait retirée de la file en liste noire" in verdict["reason"]
+    assert notes["listes"] == notes["post"] == notes["corbeille"] == [] and not verdict.get("sortie")
+    assert journal() == [("grab-lateral", 1, 7)]
+
+
+def test_une_vo_sans_francais_cede_a_la_vostfr(monkeypatch):
+    actif(monkeypatch)
+    notes = orb(monkeypatch, [en_place(9001, sous="eng"), en_place(9002, sous="")])
+    verdict, _ = controle_orb()
+    assert verdict["decision"] == "grab-ok" and notes["listes"] == []
+
+
+def test_une_vf_reste_un_upgrade(monkeypatch):
+    actif(monkeypatch)
+    orb(monkeypatch)
+    assert controle_orb(VF_ORB)[0]["decision"] == "grab-ok"
+
+
+def test_l_arr_voit_deja_la_vostfr(monkeypatch):
+    """Le nom dit déjà VOSTFR : l'*arr ne prendrait pas la prise pour un upgrade, rien n'est à corriger."""
+    actif(monkeypatch)
+    orb(monkeypatch, [en_place(i, score=680, formats=(1, 17, 32, 40)) for i in (9001, 9002)])
+    assert controle_orb()[0]["decision"] == "grab-ok"
+
+
+def test_pistes_non_lues(monkeypatch):
+    actif(monkeypatch)
+    orb(monkeypatch, [en_place(9001), en_place(9002, audio=None)])
+    assert controle_orb()[0]["decision"] == "grab-ok"
+
+
+def test_un_episode_sans_fichier(monkeypatch):
+    """La prise apporte un épisode qui manque : elle sert."""
+    actif(monkeypatch)
+    episodes = [EPISODES_ORB[0], dict(EPISODES_ORB[1], episodeFileId=0, hasFile=False)]
+    orb(monkeypatch, [en_place(9001)], episodes=episodes)
+    assert controle_orb()[0]["decision"] == "grab-ok"
+
+
+def test_un_vrai_upgrade_pour_un_des_fichiers(monkeypatch):
+    """L'épisode 2 n'a aucun français : la VOSTFR en est un vrai upgrade, la prise reste."""
+    actif(monkeypatch)
+    orb(monkeypatch, [en_place(9001), en_place(9002, sous="eng")])
+    assert controle_orb()[0]["decision"] == "grab-ok"
+
+
+def test_vf_cachee_dans_les_pistes(monkeypatch):
+    """L'audio français que le nom ne dit pas : une VOSTFR ne la remplace pas, une VF meilleure si."""
+    actif(monkeypatch)
+    fichiers = [en_place(i, audio="fre/jpn", sous="") for i in (9001, 9002)]
+    orb(monkeypatch, fichiers)
+    verdict, _ = controle_orb()
+    assert verdict["decision"] == "grab-lateral" and "ont déjà l'audio français" in verdict["reason"]
+    assert "noterait 1250 au lieu de 80" in verdict["reason"]  # + audio français, + VO et VF, - « Not French »
+    with app.get_db() as conn:
+        conn.execute("DELETE FROM assist_log")
+    orb(monkeypatch, fichiers)
+    assert controle_orb(VF_ORB)[0]["decision"] == "grab-ok"
+
+
+def test_une_vf_sous_titree_n_est_pas_une_vostfr(monkeypatch):
+    """
+    Une VF (vue à son nom) aux sous-titres français ne gagne pas la marque VOSTFR (+100) : une VF meilleure de 210
+    points, un upgrade pour Sonarr, le reste. L'essai à blanc du 22 décembre 2026 l'a montré sur 5 000 fichiers MULTi.
+    """
+    actif(monkeypatch)
+    fichiers = [en_place(i, audio="fre/jpn", sous="fre", score=1150, formats=(16, 31), langues=(FRANCAIS, JAPONAIS))
+                for i in (9001, 9002)]
+    orb(monkeypatch, fichiers)
+    assert app._score_reel(fichiers[0], True, True, {cf["id"]: cf for cf in FORMATS if app._format_de_langue(cf)},
+                           NOTES_7, {17, 32}, JAPONAIS) == 1150
+    vf_meilleure = dict(VF_ORB, score=1360, langues=[FRANCAIS, JAPONAIS])
+    assert controle_orb(vf_meilleure)[0]["decision"] == "grab-ok"
+
+
+@pytest.mark.parametrize("source", ["InteractiveSearch", "ReleasePush"])
+def test_une_prise_choisie_a_la_main_reste(monkeypatch, source):
+    actif(monkeypatch)
+    notes = orb(monkeypatch, source=source)
+    assert controle_orb()[0]["decision"] == "grab-ok" and notes["listes"] == []
+
+
+def test_historique_introuvable(monkeypatch):
+    """L'*arr n'a pas encore écrit sa prise : quelques lectures, puis rien, dans le doute."""
+    actif(monkeypatch)
+    monkeypatch.setattr(app, "_PRISE_HISTORIQUE_PAUSE", 0)
+    orb(monkeypatch, source=None)
+    assert controle_orb()[0]["decision"] == "grab-ok"
+
+
+def test_sans_jugement_de_l_arr_rien_n_est_lu(monkeypatch):
+    """Sans le jugement de l'*arr sur la release, la langue réelle ne lit rien : ni fichiers, ni formats."""
+    actif(monkeypatch)
+    orb(monkeypatch, formats=False)
+    assert controle_orb(None)[0]["decision"] == "grab-ok"
+
+
+def test_langue_reelle_en_erreur_la_portee_decide(monkeypatch, caplog):
+    actif(monkeypatch)
+    orb(monkeypatch, formats=False)  # « customformat » manque : le faux Sonarr lève une erreur
+    verdict, _ = controle_orb()
+    assert verdict["decision"] == "grab-ok" and "langue réelle illisible" in caplog.text
+
+
+CURE = {"id": 60, "title": "Cure", "year": 1997, "alternateTitles": [], "qualityProfileId": 8,
+        "originalLanguage": {"id": JAPONAIS, "name": "Japanese"}}
+SUBFRENCH_CURE = {"qualite_id": None, "qualite": "Bluray-1080p", "score": 10100, "langues": [JAPONAIS],
+                  "formats": ["Hors VF · 1080p", "Not French", "Opti · VOSTFR seul", "VOSTFR"]}
+
+
+def cure(monkeypatch, fichier, profil_=None):
+    routes = {("GET", "movie/60"): CURE, ("GET", "moviefile"): [fichier] if fichier else [],
+              ("GET", "qualityprofile/8"): profil_ or profil(NOTES_OPTI, coupure=23300, ecart=250),
+              ("GET", "customformat"): FORMATS, ("GET", "history"): historique("Rss")}
+    return prise(monkeypatch, [video("Cure.1997.1080p.BluRay.x264-CherryCoke.mkv", 0)], routes)
+
+
+def test_cure_le_remux_garde_sous_opti(monkeypatch):
+    """Cure, le 3 décembre 2026 : le Remux 2160p aux sous-titres français, nommé sans VOSTFR (score 0), a été remplacé par
+    un 1080p « SUBFRENCH » (10 100)."""
+    actif(monkeypatch)
+    notes = cure(monkeypatch, en_place(1, audio="jpn", sous="eng/fre", score=0, formats=(1,), qualite=Q_REMUX))
+    verdict, _ = app.check_grab("radarr", 60, [], DL, "Cure.1997.SUBFRENCH.1080p.BluRay.x264-CherryCoke",
+                                prise=SUBFRENCH_CURE)
+    assert verdict["decision"] == "grab-lateral" and notes["listes"] == [("radarr", 60)]
+    assert ("le fichier en place a déjà des sous-titres français, que Radarr ne voit pas à son nom ; il noterait 10000 "
+            "au lieu de 0, la prise (VOSTFR) 10100 : un upgrade demande 250 points de plus") in verdict["reason"]
+
+
+def test_un_film_sans_fichier(monkeypatch):
+    actif(monkeypatch)
+    cure(monkeypatch, None)
+    verdict, _ = app.check_grab("radarr", 60, [], DL, "Cure.1997.SUBFRENCH.1080p", prise=SUBFRENCH_CURE)
+    assert verdict["decision"] == "grab-ok"
+
+
+NOTES_4K = {31: 40, 32: 20}
+PROFIL_4K = profil(NOTES_4K, coupure=54440, ecart=5, groupes=((Q_WEB, Q_BLURAY), (Q_2160, Q_REMUX)))
+
+
+def test_profil_4k_la_resolution_passe_avant_la_langue(monkeypatch):
+    """Dans le profil 4K, une 2160p reste un upgrade d'une 1080p, aux sous-titres français ou non."""
+    actif(monkeypatch)
+    cure(monkeypatch, en_place(1, sous="fre", score=0, formats=(1,), qualite=Q_BLURAY), PROFIL_4K)
+    prise_4k = dict(SUBFRENCH_CURE, qualite="Remux-2160p", score=40020)
+    assert app.check_grab("radarr", 60, [], DL, "Cure.1997.VOSTFR.2160p.Remux", prise=prise_4k)[0]["decision"] == "grab-ok"
+
+
+def test_profil_4k_meme_qualite_sans_gain(monkeypatch):
+    """Même qualité : seuls les 20 points de la VOSTFR la départageaient, et le fichier en place les mérite déjà."""
+    actif(monkeypatch)
+    cure(monkeypatch, en_place(1, sous="fre", score=40000, formats=(1,), qualite=Q_REMUX), PROFIL_4K)
+    prise_4k = dict(SUBFRENCH_CURE, qualite="Remux-2160p", score=40020)
+    verdict, _ = app.check_grab("radarr", 60, [], DL, "Cure.1997.VOSTFR.2160p.Remux", prise=prise_4k)
+    assert verdict["decision"] == "grab-lateral" and "il noterait 40020 au lieu de 40000" in verdict["reason"]
+
+
+def test_le_passage_horaire_donne_le_jugement_de_la_file(monkeypatch):
+    maintenant = time.time()
+    torrents = {DL: {"hash": DL, "added_on": maintenant - 3600, "tags": ""}}
+    vus = []
+    monkeypatch.setattr(app, "check_grab", lambda *a, **k: vus.append(k["prise"]) or ({"decision": "grab-ok"}, True))
+    ligne = {"title": "Orb.S01.VOSTFR", "seriesId": 480, "episodeId": 901, "customFormatScore": 680,
+             "quality": {"quality": {"id": Q_WEB, "name": "WEBDL-1080p"}}, "customFormats": [{"id": 17, "name": "VOSTFR"}],
+             "languages": [{"id": JAPONAIS, "name": "Japanese"}]}
+    app.run_grab_sweep([("sonarr", "u", "k", {DL: [ligne]})], {"apercu": False, "torrents": torrents})
+    assert vus == [{"qualite_id": Q_WEB, "qualite": "WEBDL-1080p", "score": 680, "formats": ["VOSTFR"],
+                    "langues": [JAPONAIS]}]
+
+
 # ── Le webhook « Grab » ──────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -433,14 +724,36 @@ def test_prise_de_radarr(webhook):
             "release": {"releaseTitle": RAY_2004}}
     rep = app.app.test_client().post("/webhook?token=tests", json=data).get_json()
     assert rep["status"] == "grab check started"
-    assert webhook == [(("radarr", 717, [], DL, RAY_2004), {})]
+    assert webhook == [(("radarr", 717, [], DL, RAY_2004), {"prise": None})]
+
+
+def test_le_jugement_de_l_arr_suit_la_prise(webhook):
+    """Le payload porte le jugement de Radarr à la prise : la langue réelle s'en sert, sans relire son historique."""
+    data = {"eventType": "Grab", "movie": {"id": 60}, "downloadId": DL.upper(), "downloadClientType": "qBittorrent",
+            "release": {"releaseTitle": "Cure.1997.SUBFRENCH.1080p.BluRay.x264-CherryCoke", "quality": "Bluray-1080p",
+                        "customFormatScore": 10100, "customFormats": ["VOSTFR", "Opti · VOSTFR seul"],
+                        "languages": [{"id": 8, "name": "Japanese"}]},
+            "customFormatInfo": {"customFormats": [{"id": 18, "name": "VOSTFR"}, {"id": 33, "name": "Opti · VOSTFR seul"}],
+                                 "customFormatScore": 10100}}
+    assert app.schedule_grab_check(data) == "grab"
+    assert webhook[0][1] == {"prise": {"qualite_id": None, "qualite": "Bluray-1080p", "score": 10100,
+                                       "formats": ["VOSTFR", "Opti · VOSTFR seul"], "langues": [8]}}
+
+
+def test_le_jugement_d_une_ligne_de_file():
+    ligne = {"quality": {"quality": {"id": 7, "name": "Bluray-1080p"}, "revision": {"version": 1}},
+             "customFormatScore": 631, "customFormats": [{"id": 18, "name": "VOSTFR"}],
+             "languages": [{"id": 1, "name": "English"}]}
+    assert app._jugement_arr(ligne) == {"qualite_id": 7, "qualite": "Bluray-1080p", "score": 631,
+                                        "formats": ["VOSTFR"], "langues": [1]}
+    assert app._jugement_arr({"title": "Sans jugement"}) is None
 
 
 def test_episode_de_sonarr(webhook):
     data = {"eventType": "Grab", "series": {"id": 494}, "episodes": [{"id": 118, "seasonNumber": 1}],
             "downloadId": DL.upper(), "downloadClientType": "qBittorrent", "release": {"releaseTitle": "Pokemon.S01E18"}}
     assert app.schedule_grab_check(data) == "grab"
-    assert webhook == [(("sonarr", 494, [118], DL, "Pokemon.S01E18"), {})]
+    assert webhook == [(("sonarr", 494, [118], DL, "Pokemon.S01E18"), {"prise": None})]
 
 
 def test_pack_de_saison_regle_4_puis_portee(webhook, monkeypatch):
@@ -449,7 +762,8 @@ def test_pack_de_saison_regle_4_puis_portee(webhook, monkeypatch):
             "episodes": [{"id": 101, "seasonNumber": 1}, {"id": 102, "seasonNumber": 1}],
             "release": {"releaseTitle": "Pokemon.S01.MULTi"}}
     assert app.schedule_grab_check(data) == "pack"
-    assert webhook == [(("sonarr", 494, [101, 102], DL, "Pokemon.S01.MULTi"), {"attente": 0, "detrompeur": False})]
+    assert webhook == [(("sonarr", 494, [101, 102], DL, "Pokemon.S01.MULTi"),
+                        {"attente": 0, "detrompeur": False, "prise": None})]
 
 
 @pytest.mark.parametrize("decision", ["pack-wrong", "pack-replace"])
@@ -468,7 +782,7 @@ def test_pack_dont_la_regle_4_n_a_pas_lu_les_fichiers(webhook, monkeypatch):
             "episodes": [{"id": 101, "seasonNumber": 0}, {"id": 102, "seasonNumber": 0}],
             "release": {"releaseTitle": "Pokemon.S00.MULTi"}}
     app.schedule_grab_check(data)
-    assert webhook[0][1] == {"attente": 0, "detrompeur": True}
+    assert webhook[0][1] == {"attente": 0, "detrompeur": True, "prise": None}
 
 
 def test_autre_client_que_qbittorrent(webhook):

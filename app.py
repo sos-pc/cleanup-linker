@@ -73,9 +73,10 @@ SYNC_MAX_DROP_PERCENT = float(os.getenv("SYNC_MAX_DROP_PERCENT", "50"))
 BACKUP_RETENTION = int(os.getenv("BACKUP_RETENTION", "5"))
 
 # Délai de grâce du /cleanup. Un torrent tout juste terminé est déjà marqué
-# arr_managed par le webhook de grab (seul Sonarr coche « On Grab »), mais n'a pas
-# encore de hardlink tant que l'*arr ne l'a pas importé : il ressemble donc à un
-# orphelin sans en être un.
+# arr_managed par le webhook de grab (« On Grab » : Sonarr, et Radarr depuis le 21
+# décembre 2026), mais n'a pas encore de hardlink tant que l'*arr ne l'a pas importé :
+# il ressemble donc à un orphelin sans en être un. Le délai couvre aussi un *arr sans
+# « On Grab ».
 # Passé ce délai, un torrent toujours sans hardlink l'est réellement.
 # 0 désactive la protection.
 CLEANUP_GRACE_HOURS = int(os.getenv("CLEANUP_GRACE_HOURS", "24"))
@@ -224,6 +225,13 @@ IMPORT_ASSIST_PIEGE_DRY_RUN = os.getenv("IMPORT_ASSIST_PIEGE_DRY_RUN", "true").s
 # jugement : le nom qui ne porte aucun titre du média (_detrompeur). Sa propre
 # simulation, qui suit aussi celle de la règle 7.
 IMPORT_ASSIST_PRISES_DRY_RUN = os.getenv("IMPORT_ASSIST_PRISES_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
+# Règle 7, contrôle des prises, la langue réelle : Sonarr et Radarr jugent le fichier en
+# place sur son nom, jamais sur ses pistes. Une prise qui ne serait pas un upgrade pour
+# eux s'ils voyaient le français de ses pistes (audio, sous-titres) sort de la file en
+# liste noire, pour ce média seulement, et son torrent part en corbeille (_grab_sans_gain).
+# Sa propre simulation : ce qu'elle aurait retiré est noté à part (« lateral »). Elle suit
+# aussi celle du contrôle des prises.
+IMPORT_ASSIST_LANGUE_REELLE_DRY_RUN = os.getenv("IMPORT_ASSIST_LANGUE_REELLE_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
 
 CROSSSEED_DB = os.getenv("CROSSSEED_DB", "/config/crossseed/cross-seed.db")
 
@@ -2431,8 +2439,13 @@ class _QbitVue:
         return self._tenants[nom]
 
     def corbeilles_de(self, racine: str) -> list[str]:
-        """Les torrents de corbeille déjà faits pour ce dossier, restés sur place."""
-        return sorted(h for h in self.racines.get(racine, [])
+        """
+        Les torrents de corbeille déjà faits pour ce dossier, restés sur place. Celui qui ne
+        liste qu'un fichier en est aussi : qBittorrent lui donne pour racine ce fichier, pas
+        le dossier (content_path). Sans lui, un upgrade épisode par épisode laissait un
+        torrent de corbeille par épisode (Orb : 25 pour un dossier, le 21 décembre 2026).
+        """
+        return sorted(h for r, hs in self.racines.items() if _under(r, {racine}) for h in hs
                       if self.categorie(h) == TARGET_CAT and _CORBEILLE_TAG in _tags(self.torrents[h]))
 
 
@@ -3223,7 +3236,8 @@ def _assist_modes() -> str:
             f"{_regle(4)} {r4}, {_regle(5)} {r5}, {_regle(6)} {mode(IMPORT_ASSIST_MORT_DRY_RUN)} "
             f"(mort-nés après {IMPORT_ASSIST_MORT_JAMAIS_HEURES:g} h {mode(IMPORT_ASSIST_MORT_DRY_RUN or IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN)}), "
             f"{_regle(7)} {mode(IMPORT_ASSIST_INUTILE_DRY_RUN)} (releases piégées {mode(IMPORT_ASSIST_PIEGE_DRY_RUN)}, "
-            f"contrôle des prises {mode(_prises_simulees())}), "
+            f"contrôle des prises {mode(_prises_simulees())}, "
+            f"langue réelle {mode(_prises_simulees() or IMPORT_ASSIST_LANGUE_REELLE_DRY_RUN)}), "
             f"détrompeur des règles 2, 4, 6 et 7 {mode(IMPORT_ASSIST_DETROMPEUR_DRY_RUN)}"
             + ("" if SEERR_URL and SEERR_API_KEY else " (sans Seerr : année et date de la release seulement)"))
 
@@ -4621,17 +4635,40 @@ def _upgrade_rules(url: str, cle: str, profil: int | None) -> dict[str, Any]:
     - le rang de chaque qualité, celles d'un groupe partageant son rang ;
     - si les upgrades sont permis ;
     - le seuil, en rang et en score de formats, au-delà duquel un fichier n'est plus remplacé ;
-    - l'écart minimal de score entre deux releases de même rang : au moins 1, comme l'*arr.
+    - l'écart minimal de score entre deux releases de même rang : au moins 1, comme l'*arr ;
+    - l'id de chaque qualité d'après son nom (le payload de prise ne donne que le nom), et
+      la note de chaque format du profil.
     """
     p = (_arr_request("GET", url, cle, f"qualityprofile/{profil}") or {}) if profil else {}
     items = p.get("items") or []
-    rangs = {q["quality"]["id"]: i for i, item in enumerate(items) for q in [item, *(item.get("items") or [])]
-             if q.get("quality")}
+    membres = [(i, q["quality"]) for i, item in enumerate(items) for q in [item, *(item.get("items") or [])]
+               if q.get("quality")]
+    rangs = {q["id"]: i for i, q in membres}
     seuil = p.get("cutoff")
     rang_seuil = next((i for i, item in enumerate(items)
                        if seuil is not None and seuil in (item.get("id"), (item.get("quality") or {}).get("id"))), None)
     return {"rangs": rangs, "upgrades": p.get("upgradeAllowed", True), "rang_seuil": rang_seuil,
-            "score_seuil": p.get("cutoffFormatScore") or 0, "ecart": max(1, p.get("minUpgradeFormatScore") or 0)}
+            "score_seuil": p.get("cutoffFormatScore") or 0, "ecart": max(1, p.get("minUpgradeFormatScore") or 0),
+            "qualites": {q.get("name"): q["id"] for _, q in membres if q.get("name")},
+            "notes": {f.get("format"): f.get("score") or 0 for f in p.get("formatItems") or [] if f.get("score")}}
+
+
+def _upgrade_refuse(regles: dict[str, Any], r: int, s: int, r_release: int, score: int) -> str | None:
+    """
+    Pourquoi l'*arr ne prendrait pas une release (qualité de rang `r_release`, score
+    `score`) pour remplacer un fichier en place (rang `r`, score `s`), d'après les règles
+    du profil (_upgrade_rules) : None s'il la prendrait, « » quand le fichier a une
+    meilleure qualité, ou un score au moins égal.
+    """
+    if not regles["upgrades"]:
+        return "upgrades désactivés dans le profil"
+    if regles["rang_seuil"] is not None and r >= regles["rang_seuil"] and s >= regles["score_seuil"]:
+        return "seuil du profil atteint"
+    if r < r_release or (r == r_release and score >= s + regles["ecart"]):
+        return None
+    if r == r_release and score > s:
+        return f"un upgrade demande {regles['ecart']} points de plus"
+    return ""
 
 
 def _release_desc(arr: str, p: dict[str, Any]) -> str:
@@ -4683,14 +4720,11 @@ def _library_better(arr: str, url: str, cle: str, media_id: int, records: list[d
         s = (f or {}).get("customFormatScore")
         if r is None or s is None:
             return ""
-        if not regles["upgrades"]:
-            raisons.add("upgrades désactivés dans le profil")
-        elif regles["rang_seuil"] is not None and r >= regles["rang_seuil"] and s >= regles["score_seuil"]:
-            raisons.add("seuil du profil atteint")
-        elif r < r_release or (r == r_release and score >= s + regles["ecart"]):
+        raison = _upgrade_refuse(regles, r, s, r_release, score)
+        if raison is None:
             return ""
-        elif r == r_release and score > s:
-            raisons.add(f"un upgrade demande {regles['ecart']} points de plus")
+        if raison:
+            raisons.add(raison)
     f = en_place[0]
     return (f"{f['quality']['quality']['name']}, score {f['customFormatScore']}"
             + (f", pour les {len(en_place)} épisodes" if len(en_place) > 1 else "")
@@ -5006,16 +5040,17 @@ def schedule_pack_check(data: dict[str, Any]) -> bool:
     jugement = data.get("customFormatInfo") if isinstance(data.get("customFormatInfo"), dict) else None
     ids = [e["id"] for e in episodes if e.get("id")]
     threading.Thread(target=_run_pack_check, args=(serie["id"], saisons.pop(), dl, titre, jugement, ids),
-                     daemon=True).start()
+                     kwargs={"prise": _jugement_arr(data)}, daemon=True).start()
     return True
 
 
 def _run_pack_check(serie_id: int, saison: int, dl: str, titre: str, jugement: dict[str, Any] | None = None,
-                    episodes: Iterable[int] = ()) -> None:
+                    episodes: Iterable[int] = (), prise: dict[str, Any] | None = None) -> None:
     """
-    La règle 4, puis, si le pack reste dans la file, le contrôle des prises : sa portée, sans
-    repasser le détrompeur que la règle 4 vient de passer. Un pack que la règle 4 retire, ou
-    remplace (même en simulation), n'est plus à contrôler.
+    La règle 4, puis, si le pack reste dans la file, le contrôle des prises : langue réelle
+    et portée, sans repasser le détrompeur que la règle 4 vient de passer. Un pack que la
+    règle 4 retire, ou remplace (même en simulation), n'est plus à contrôler. `prise` : le
+    jugement de Sonarr sur la release (_jugement_arr).
     """
     try:
         verdict = check_pack_grab(serie_id, saison, dl, titre, jugement=jugement)
@@ -5024,7 +5059,8 @@ def _run_pack_check(serie_id: int, saison: int, dl: str, titre: str, jugement: d
         _assist_record(dl, "sonarr", titre, "pack-error", str(e), IMPORT_ASSIST_PACK_DRY_RUN, 4)
         return
     if isinstance(verdict, dict) and verdict.get("decision") not in ("pack-wrong", "pack-replace"):
-        _run_grab_check("sonarr", serie_id, episodes, dl, titre, attente=0, detrompeur="detrompe" not in verdict)
+        _run_grab_check("sonarr", serie_id, episodes, dl, titre, attente=0, detrompeur="detrompe" not in verdict,
+                        prise=prise)
 
 
 def check_pack_grab(serie_id: int, saison: int, dl: str, titre: str,
@@ -5226,18 +5262,25 @@ def _pack_wrong_work(url: str, cle: str, serie_id: int, saison: int, dl: str, ti
 # (règle 4). En moins d'un mois, deux prises automatiques ont mal tourné : l'intégrale de
 # Pokémon (1 149 vidéos, 584 Go) prise pour l'épisode S01E18 par la recherche de nuit de
 # Sonarr, le 23 novembre 2026 ; Ray.2004 pris pour Ray Gunn par celle de Radarr, le 10
-# décembre (_detrompeur). Chaque prise passe par deux contrôles, à son webhook « Grab »
+# décembre (_detrompeur). Chaque prise passe par trois contrôles, à son webhook « Grab »
 # et, pour celles qu'il n'a pas vues, au passage horaire (run_grab_sweep) :
 #   1. le détrompeur : désigne-t-elle ce média ?
-#   2. la portée : ses vidéos apportent-elles ce qu'elle doit apporter, une fois lues comme
+#   2. la langue réelle : est-elle un upgrade du fichier en place, une fois le français de
+#      ses pistes vu (_grab_sans_gain) ? L'*arr juge ce fichier sur son nom : une VO aux
+#      sous-titres français dont le nom ne dit pas VOSTFR passe pour une VO, et la première
+#      VOSTFR venue la remplace. Cure et The General y ont perdu leur Remux début décembre
+#      2026 ; le 21, les 25 épisodes d'Orb ont été retéléchargés pour leurs propres
+#      sous-titres ;
+#   3. la portée : ses vidéos apportent-elles ce qu'elle doit apporter, une fois lues comme
 #      l'*arr les lira à l'import ? Sonarr lit chaque vidéo par son nom, et n'importe que les
 #      épisodes attachés à la prise. Radarr n'importe qu'une vidéo, la meilleure puis la
 #      plus grande, quel que soit son nom (_grab_scope). Dans un torrent qui en compte bien
 #      plus que la prise n'en demande, les utiles restent ; les autres ne sont pas
 #      téléchargées.
-# Une prise d'une autre œuvre, ou dont aucune vidéo n'apporte ce qu'elle doit apporter,
-# sort de la file en liste noire, pour ce média seulement : l'*arr ne la reprend pas à sa
-# prochaine recherche, et aucune recherche n'est relancée. Son torrent part en corbeille.
+# Une prise d'une autre œuvre, sans gain de langue, ou dont aucune vidéo n'apporte ce
+# qu'elle doit apporter, sort de la file en liste noire, pour ce média seulement : l'*arr
+# ne la reprend pas à sa prochaine recherche, et aucune recherche n'est relancée. Son
+# torrent part en corbeille.
 
 # Les vidéos d'un torrent qui en compte plus que 2 × ses épisodes + _PRISE_MARGE (un film :
 # un) ne sont pas toutes téléchargées : un pack de saison avec ses bonus passe, une
@@ -5249,7 +5292,16 @@ _PRISES_MAX_PAR_PASSAGE = 10
 # Une prise plus récente est laissée au contrôle que son webhook a lancé.
 _PRISE_DELAI = 900
 # Les verdicts qui closent le contrôle d'une prise. « grab-wait » le laisse au passage suivant.
-_PRISE_VERDICTS = ("grab-ok", "grab-doubt", "grab-trimmed", "grab-wrong", "grab-oversize", "grab-skip")
+_PRISE_VERDICTS = ("grab-ok", "grab-doubt", "grab-trimmed", "grab-wrong", "grab-lateral", "grab-oversize",
+                   "grab-skip")
+# Une prise sans gain de langue confirme d'abord qu'elle n'est pas un choix à la main
+# (_PRISES_A_LA_MAIN) ; si l'*arr n'a pas encore écrit son historique, tant d'essais,
+# espacés de tant de secondes.
+_PRISE_HISTORIQUE_ESSAIS = 3
+_PRISE_HISTORIQUE_PAUSE = 3
+# Une release choisie par une personne, dans une recherche interactive ou poussée par
+# un autre outil : son choix fait foi, la langue réelle ne la juge pas.
+_PRISES_A_LA_MAIN = ("InteractiveSearch", "ReleasePush")
 
 
 def _prises_simulees() -> bool:
@@ -5284,8 +5336,33 @@ def schedule_grab_check(data: dict[str, Any]) -> str:
         return ""
     if (data.get("downloadClientType") or "").lower() != "qbittorrent":
         return ""
-    threading.Thread(target=_run_grab_check, args=(arr, media["id"], episodes, dl, titre), daemon=True).start()
+    threading.Thread(target=_run_grab_check, args=(arr, media["id"], episodes, dl, titre),
+                     kwargs={"prise": _jugement_arr(data)}, daemon=True).start()
     return "grab"
+
+
+def _jugement_arr(source: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    Le jugement de l'*arr sur une release, tel qu'il l'a rendu à la prise, avec l'indexeur
+    et la taille : le payload du webhook « Grab » (release, customFormatInfo), ou une ligne
+    de sa file. Qualité (son nom, et son id quand la file le donne), score de formats, noms
+    des formats, langues. None s'il manque la qualité ou le score.
+    """
+    release = source.get("release") if isinstance(source.get("release"), dict) else source
+    info = source.get("customFormatInfo") if isinstance(source.get("customFormatInfo"), dict) else {}
+    qualite = release.get("quality")
+    if isinstance(qualite, dict):  # ligne de file : {"quality": {"id", "name"}, "revision"}
+        qualite = qualite.get("quality") or {}
+        qid, qnom = qualite.get("id"), qualite.get("name")
+    else:
+        qid, qnom = None, qualite
+    score = info.get("customFormatScore", release.get("customFormatScore"))
+    formats = info.get("customFormats") or release.get("customFormats") or []
+    noms = [f.get("name") if isinstance(f, dict) else f for f in formats]
+    langues = [x.get("id") for x in release.get("languages") or [] if isinstance(x, dict) and x.get("id") is not None]
+    if not isinstance(score, int) or (qid is None and not qnom):
+        return None
+    return {"qualite_id": qid, "qualite": qnom, "score": score, "formats": [n for n in noms if n], "langues": langues}
 
 
 def _run_grab_check(arr: str, media_id: int, episodes: Iterable[int], dl: str, titre: str, **options: Any) -> None:
@@ -5298,15 +5375,17 @@ def _run_grab_check(arr: str, media_id: int, episodes: Iterable[int], dl: str, t
 
 def check_grab(arr: str, media_id: int, episodes: Iterable[int], dl: str, titre: str, *,
                attente: float = _PACK_METADATA_WAIT, detrompeur: bool = True, dry_run: bool | None = None,
-               ctx: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
+               ctx: dict[str, Any] | None = None, prise: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
     """
     Règle 7, le contrôle d'une prise (voir plus haut). `episodes` : ceux que Sonarr attache
     à la prise ; aucun pour un film. Seules comptent les vidéos à télécharger : celles que
     l'outil a déjà écartées ne sont plus de la prise. `attente` : le temps laissé à un magnet
     pour recevoir ses métadonnées. `detrompeur` : False quand la règle 4 vient de le passer.
-    En simulation du détrompeur, ce qu'il aurait retiré est noté à part, et la portée décide
-    comme s'il n'avait rien dit. Rend (verdict, journalisé maintenant) ; `sortie` dans le
-    verdict dit que la prise vient de sortir de la file.
+    `prise` : le jugement de l'*arr sur la release (_jugement_arr) ; sans lui, la langue
+    réelle ne juge pas. En simulation du détrompeur ou de la langue réelle, ce qu'ils
+    auraient retiré est noté à part, et la portée décide comme s'ils n'avaient rien dit.
+    Rend (verdict, journalisé maintenant) ; `sortie` dans le verdict dit que la prise vient
+    de sortir de la file.
     """
     dry = _prises_simulees() if dry_run is None else dry_run
     dl = dl.lower()
@@ -5360,6 +5439,19 @@ def check_grab(arr: str, media_id: int, episodes: Iterable[int], dl: str, titre:
             return retirer("grab-wrong", f"détrompeur : {autre}")
         if detrompe.sens == "ambigu":
             doute = f" ; détrompeur : {detrompe.raison}, à voir à la main"
+
+    # La langue réelle : le français des pistes du fichier en place, que l'*arr ne voit pas.
+    try:
+        sans_gain = _grab_sans_gain(arr, url, cle, fiche, attendus, prise, dl)
+    except Exception as e:
+        # Une erreur ici ne prive pas la prise des autres contrôles.
+        log.warning("  [%s] [%s] %s : langue réelle illisible (%s)", _REGLE_PRISES, arr, titre, e)
+        sans_gain = ""
+    if sans_gain and IMPORT_ASSIST_LANGUE_REELLE_DRY_RUN:
+        _note_simulee(dl, arr, titre, 7, "lateral", "langue réelle",
+                      f"{sans_gain} → serait retirée de la file en liste noire, et mise en corbeille", _REGLE_PRISES)
+    elif sans_gain:
+        return retirer("grab-lateral", f"{sans_gain}{doute}")
 
     # La portée : ce que la prise doit apporter, face à ses vidéos.
     k = max(len(attendus), 1) if arr == "sonarr" else 1
@@ -5454,6 +5546,167 @@ def _grab_scope(arr: str, url: str, cle: str, fiche: dict[str, Any], attendus: s
             "qu'il ne range sous aucun autre)")
 
 
+# ── Règle 7, contrôle des prises : la langue réelle ─────────────────────────
+#
+# Sonarr et Radarr jugent un fichier en place sur son nom (langues lues, formats), jamais
+# sur ses pistes. Une prise est un upgrade pour eux si elle bat ce jugement. Mais une VO
+# dont le nom ne dit pas VOSTFR peut porter des sous-titres français, et un nom perdu à
+# l'import (qBittorrent nomme le torrent d'après son contenu, pas d'après le titre du
+# tracker) fait d'une VOSTFR une VO. Alors la première VOSTFR venue la remplace, sans
+# gain de langue, même moins bonne : Cure (Remux 2160p remplacé par un 1080p x264), The
+# General, Batman Knightfall 2 trois fois de suite, Orb (25 épisodes). Cela contredit la
+# règle de langue des profils : une VO ou une VOSTFR ne cède qu'à une langue meilleure.
+#
+# Le fichier en place est donc rejugé comme l'*arr le jugerait s'il voyait ses pistes :
+# l'audio français ajoute la langue French, des sous-titres français sans audio français
+# la marque VOSTFR (une VF sous-titrée n'est pas une VOSTFR). Ne sont rejugés que les
+# formats de langue du profil (conditions de langue, marque VOSTFR du titre) : ceux qui
+# mêlent la langue à autre chose (VF · 2160p, VFF) ne le sont pas, et une VF cachée n'est
+# créditée que de ses formats de langue. Une prise qui n'est un
+# upgrade que faute de voir ces pistes, pour chacun des fichiers qu'elle remplacerait,
+# n'apporte rien. Le profil décide : dans le profil 4K, la résolution passe avant la
+# langue, et une prise 2160p y reste un upgrade d'une VOSTFR 1080p.
+
+# Les étiquettes de langue des pistes, lues par l'*arr avec ffprobe (mediaInfo) : le français.
+_PISTES_FRANCAIS = {"fre", "fra", "fr", "french"}
+# La marque VOSTFR d'un titre : une condition qui note ces titres, et pas le même sans elle.
+_VOSTFR_TEMOINS = ("Titre.S01.VOSTFR.1080p.WEB.H264-GRP", "Titre.S01.SUBFRENCH.1080p.WEB.H264-GRP")
+_SANS_MARQUE = "Titre.S01.1080p.WEB.H264-GRP"
+
+
+def _pistes_francaises(mi: dict[str, Any] | None) -> tuple[bool, bool] | None:
+    """(audio français, sous-titres français) d'un fichier, d'après ses pistes ; None si l'*arr ne les a pas lues."""
+    if not mi:
+        return None
+
+    def francais(champ: str) -> bool:
+        codes = (c.strip().lower() for c in re.split(r"[/,]", mi.get(champ) or ""))
+        return any(c in _PISTES_FRANCAIS or c.startswith("fr-") for c in codes if c)
+    return francais("audioLanguages"), francais("subtitles")
+
+
+def _marque_vostfr(s: dict[str, Any]) -> bool:
+    """Condition de titre qui lit la marque VOSTFR (VOSTFR, SUBFRENCH) ; sa négation compte à part."""
+    if s.get("implementation") != "ReleaseTitleSpecification":
+        return False
+    motif = next((c.get("value") for c in s.get("fields") or [] if c.get("name") == "value"), None)
+    try:
+        return (bool(motif) and any(re.search(motif, t, re.IGNORECASE) for t in _VOSTFR_TEMOINS)
+                and not re.search(motif, _SANS_MARQUE, re.IGNORECASE))
+    except re.error:
+        return False  # syntaxe propre au moteur .NET de l'*arr : rien ne se déduit
+
+
+def _format_de_langue(cf: dict[str, Any]) -> bool:
+    """Format qui ne parle que de langue : conditions de langue, et marques VOSTFR du titre."""
+    specs = cf.get("specifications") or []
+    return bool(specs) and all(s.get("implementation") == "LanguageSpecification" or _marque_vostfr(s) for s in specs)
+
+
+def _score_reel(f: dict[str, Any], audio: bool, sous: bool, formats: dict[int, dict[str, Any]],
+                notes: dict[int, int], marques: set[int], originale: int) -> int:
+    """
+    Le score que l'*arr donnerait au fichier en place `f` s'il voyait le français de ses
+    pistes : ses formats de langue (`formats`, notés `notes` par le profil) rejugés avec la
+    langue French s'il a l'audio français, et la marque VOSTFR s'il a des sous-titres
+    français sans audio français, en plus de ce que son nom dit déjà (`marques` : les
+    formats qui la lisent). VOSTFR dit une VO sous-titrée : une VF sous-titrée n'en porte
+    pas la marque, et le gagnerait à tort (+100 dans testtesttest). Un format qui ne se juge
+    pas ici garde son sort.
+    """
+    a_formats = {c.get("id") for c in f.get("customFormats") or []}
+    langues = [x.get("id") for x in f.get("languages") or []]
+    if audio and _LANGUE_FRENCH not in langues:
+        langues.append(_LANGUE_FRENCH)
+    marque = (sous and _LANGUE_FRENCH not in langues) or bool(a_formats & marques)
+    contexte = {"langues": langues, "originale": originale, "titre": _VOSTFR_TEMOINS[0] if marque else _SANS_MARQUE}
+    score = f.get("customFormatScore") or 0
+    for fid, cf in formats.items():
+        if not notes.get(fid):
+            continue
+        par_type: dict[str, list[dict[str, Any]]] = {}
+        for s in cf.get("specifications") or []:
+            par_type.setdefault(s.get("implementation") or "", []).append(s)
+        jugements = [_condition_group(conditions, contexte) for conditions in par_type.values()]
+        if None in jugements:
+            continue
+        score += notes[fid] * (int(all(jugements)) - int(fid in a_formats))
+    return score
+
+
+def _grab_sans_gain(arr: str, url: str, cle: str, fiche: dict[str, Any], attendus: set[int],
+                    prise: dict[str, Any] | None, dl: str) -> str:
+    """
+    La langue réelle (voir plus haut) : le constat, si la prise n'est un upgrade de chacun
+    des fichiers qu'elle remplacerait que parce que l'*arr ne voit pas le français de leurs
+    pistes. « » sinon, et dans le doute : jugement de la prise inconnu, épisode sans
+    fichier, pistes non lues, qualité inconnue du profil, prise que l'*arr ne tiendrait pas
+    lui-même pour un upgrade, prise choisie à la main, historique introuvable.
+    """
+    if not prise:
+        return ""
+    nom_arr = arr.capitalize()
+    if arr == "radarr":
+        en_place = _arr_request("GET", url, cle, "moviefile", params={"movieId": fiche["id"]}) or []
+    else:
+        episodes = {e.get("id"): e for e in _arr_request("GET", url, cle, "episode", params={"seriesId": fiche["id"]}) or []}
+        voulus = [episodes.get(i) or {} for i in attendus]
+        if not voulus or not all(e.get("episodeFileId") for e in voulus):
+            return ""  # la prise apporte un épisode qui manque
+        fichiers = {f.get("id"): f for f in _arr_request("GET", url, cle, "episodefile",
+                                                         params={"seriesId": fiche["id"]}) or []}
+        ids = sorted({e["episodeFileId"] for e in voulus})
+        if not all(i in fichiers for i in ids):
+            return ""
+        en_place = [fichiers[i] for i in ids]
+    pistes = [_pistes_francaises(f.get("mediaInfo")) for f in en_place]
+    if not en_place or None in pistes or not any(audio or sous for audio, sous in pistes):
+        return ""
+    regles = _upgrade_rules(url, cle, fiche.get("qualityProfileId"))
+    qid = prise.get("qualite_id")
+    r_prise = regles["rangs"].get(qid if qid is not None else regles["qualites"].get(prise.get("qualite")))
+    if r_prise is None:
+        return ""
+    formats = _arr_request("GET", url, cle, "customformat") or []
+    de_langue = {cf["id"]: cf for cf in formats if cf.get("id") is not None and _format_de_langue(cf)}
+    marques = {cf.get("id") for cf in formats
+               if any(_marque_vostfr(s) and not s.get("negate") for s in cf.get("specifications") or [])}
+    originale = (fiche.get("originalLanguage") or {}).get("id", _LANGUE_INCONNUE)
+    score = prise["score"]
+    constats = []
+    for f, (audio, sous) in zip(en_place, pistes):
+        r = regles["rangs"].get(((f.get("quality") or {}).get("quality") or {}).get("id"))
+        s = f.get("customFormatScore")
+        if r is None or s is None:
+            return ""
+        if _upgrade_refuse(regles, r, s, r_prise, score) is not None:
+            return ""  # l'*arr lui-même ne la prendrait pas pour ce fichier : rien à corriger
+        reel = _score_reel(f, audio, sous, de_langue, regles["notes"], marques, originale)
+        raison = _upgrade_refuse(regles, r, reel, r_prise, score)
+        if raison is None:
+            return ""  # un vrai upgrade de ce fichier
+        constats.append((audio, s, reel, raison))
+    source = _grab_source(url, cle, dl)
+    if source is None or source in _PRISES_A_LA_MAIN:
+        if source:
+            log.info("  [%s] [%s] prise %s sans gain de langue, mais choisie à la main (%s) : laissée",
+                     _REGLE_PRISES, arr, dl[:8], source)
+        return ""
+    n = len(constats)
+    _, s, reel, raison = constats[0]
+    pistes_fr = ("l'audio français" if all(c[0] for c in constats)
+                 else "des sous-titres français" if not any(c[0] for c in constats) else "du français")
+    if n == 1:
+        sujet = f"le fichier en place a déjà {pistes_fr}, que {nom_arr} ne voit pas à son nom ; il noterait"
+    else:
+        sujet = f"les {n} fichiers en place ont déjà {pistes_fr}, que {nom_arr} ne voit pas à leur nom ; le premier noterait"
+    noms_marques = {cf.get("name") for cf in formats if cf.get("id") in marques}
+    langue = ("VF" if _LANGUE_FRENCH in (prise.get("langues") or [])
+              else "VOSTFR" if set(prise.get("formats") or []) & noms_marques else "VO")
+    pourquoi = raison or "elle n'a pas mieux"
+    return f"sans gain de langue : {sujet} {reel} au lieu de {s}, la prise ({langue}) {score} : {pourquoi}"
+
+
 def _grab_remove(arr: str, url: str, cle: str, media_id: int, dl: str, t: dict[str, Any], constat: str,
                  dry: bool) -> tuple[str, str, bool]:
     """
@@ -5525,7 +5778,8 @@ def run_grab_sweep(en_cours: list[tuple[str, str, str, dict[str, list[dict[str, 
         media = records[0].get("movieId") if arr == "radarr" else records[0].get("seriesId")
         episodes = {r["episodeId"] for r in records if r.get("episodeId")} if arr == "sonarr" else set()
         try:
-            verdict, nouveau = check_grab(arr, media, episodes, dl, titre, attente=0, dry_run=dry, ctx=ctx)
+            verdict, nouveau = check_grab(arr, media, episodes, dl, titre, attente=0, dry_run=dry, ctx=ctx,
+                                          prise=_jugement_arr(records[0]))
         except Exception as e:
             # Une prise en erreur n'empêche pas de contrôler les suivantes ; elle est reprise dans un jour.
             log.error("  ⚠ [%s] [%s] %s : contrôle de la prise en erreur (%s)", _REGLE_PRISES, arr, titre, e)
@@ -8095,23 +8349,51 @@ def _detrompe_note(cle: str, arr: str, titre: str, regle: int, details: str, nom
     En simulation, ce que le détrompeur aurait changé : journalisé à part, une fois par
     période. `nom` : celui de la règle dans les logs, s'il n'est pas le sien (_REGLE_PRISES).
     """
-    if _assist_seen(cle, "detrompe", True):
+    _note_simulee(cle, arr, titre, regle, "detrompe", "détrompeur", details, nom)
+
+
+def _note_simulee(cle: str, arr: str, titre: str, regle: int, decision: str, sujet: str, details: str,
+                  nom: str = "") -> None:
+    """
+    En simulation, ce qu'un jugement (`sujet`) aurait changé : journalisé à part, sous
+    `decision`, une fois par période, sans que la décision du contrôle en dépende.
+    """
+    if _assist_seen(cle, decision, True):
         return
-    _assist_record(cle, arr, titre, "detrompe", details, True, regle)
-    _assist_log(nom or regle, "⚠", arr, titre, f"détrompeur : {details}", True)
+    _assist_record(cle, arr, titre, decision, details, True, regle)
+    _assist_log(nom or regle, "⚠", arr, titre, f"{sujet} : {details}", True)
 
 
-def _grab_publie(url: str, cle: str, dl: str) -> str:
-    """La date de publication de la release, notée par l'*arr à sa prise ; « » si on ne la trouve pas."""
+def _grab_history(url: str, cle: str, dl: str) -> dict[str, Any]:
+    """La prise de ce téléchargement dans l'historique de l'*arr, la plus récente ; {} si on ne la trouve pas."""
     try:
         rep = _arr_request("GET", url, cle, "history", params={"downloadId": dl.upper(), "pageSize": 50}) or {}
     except Exception as e:
         log.warning("  Prise de %s illisible (%s)", dl, e)
-        return ""
+        return {}
     grabs = [g for g in rep.get("records") or [] if g.get("eventType") == "grabbed"]
-    if not grabs:
-        return ""
-    return (max(grabs, key=lambda g: g.get("date") or "").get("data") or {}).get("publishedDate") or ""
+    return max(grabs, key=lambda g: g.get("date") or "") if grabs else {}
+
+
+def _grab_publie(url: str, cle: str, dl: str) -> str:
+    """La date de publication de la release, notée par l'*arr à sa prise ; « » si on ne la trouve pas."""
+    return (_grab_history(url, cle, dl).get("data") or {}).get("publishedDate") or ""
+
+
+def _grab_source(url: str, cle: str, dl: str) -> str | None:
+    """
+    D'où vient la prise, d'après l'historique de l'*arr : « Rss », « Search »,
+    « UserInvokedSearch », « InteractiveSearch »… Au webhook, l'*arr peut l'envoyer avant
+    d'écrire son historique (ses deux gestionnaires de la prise n'ont pas d'ordre) : au plus
+    _PRISE_HISTORIQUE_ESSAIS lectures. None si on ne la trouve pas.
+    """
+    for essai in range(_PRISE_HISTORIQUE_ESSAIS):
+        if essai:
+            time.sleep(_PRISE_HISTORIQUE_PAUSE)
+        prise = _grab_history(url, cle, dl)
+        if prise:
+            return (prise.get("data") or {}).get("releaseSource")
+    return None
 
 
 # ── Assistant d'import, règle 4 : saisons trouées ───────────────────────────
