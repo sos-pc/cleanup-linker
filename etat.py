@@ -414,6 +414,28 @@ def _resume_files(files: dict[str, dict[str, dict[str, Any]]], maintenant: float
     return sortie
 
 
+def _gain_corbeille(corbeille: list[dict[str, Any]]) -> dict[str, int]:
+    """
+    La place que rendrait le vidage de la corbeille, lue sur le disque. Les torrents qui partagent un fichier
+    (cross-seeds) l'annoncent chacun : il ne compte ici qu'une fois. Celui qui a un autre nom hors de la corbeille
+    resterait : il est compté à part (`retenus`).
+    """
+    fichiers: dict[tuple[int, int], tuple[os.stat_result, set[str]]] = {}
+    for racine in {app.torrent_root(t) for t in corbeille}:
+        chemins = [racine] if os.path.isfile(racine) else [os.path.join(d, n) for d, _, noms in os.walk(racine) for n in noms]
+        for chemin in chemins:
+            try:
+                st = os.lstat(chemin)
+            except OSError:
+                continue
+            fichiers.setdefault((st.st_dev, st.st_ino), (st, set()))[1].add(chemin)
+    gain = {"rendus": 0, "retenus": 0}
+    for st, noms in fichiers.values():
+        # Les blocs plutôt que la taille : un téléchargement inachevé ne prend que ce qu'il a reçu.
+        gain["rendus" if st.st_nlink == len(noms) else "retenus"] += st.st_blocks * 512
+    return gain
+
+
 def _fin_de_vie(maintenant: float, torrents: dict[str, dict[str, Any]]) -> dict[str, Any]:
     corbeille = [t for t in torrents.values() if t.get("category") == app.TARGET_CAT]
     erreurs = [{"nom": t.get("name") or "", "categorie": t.get("category") or "", "etat": t.get("state")}
@@ -436,6 +458,7 @@ def _fin_de_vie(maintenant: float, torrents: dict[str, dict[str, Any]]) -> dict[
                 "WHERE dry_run = 0 AND at >= ? GROUP BY source ORDER BY 2 DESC", (int(maintenant - 7 * 86400),)).fetchall()
     return {
         "corbeille": {"torrents": len(corbeille), "octets": sum(t.get("size") or 0 for t in corbeille),
+                      **_gain_corbeille(corbeille),
                       "seedent": sum(1 for t in corbeille if (t.get("progress") or 0) >= 1 and not str(t.get("state")).startswith("stopped")),
                       "arretes": sum(1 for t in corbeille if str(t.get("state")).startswith(("stopped", "paused")))},
         "erreurs": erreurs,
@@ -476,7 +499,8 @@ def _resume(inst: dict[str, Any]) -> dict[str, Any]:
         "mediane_films": ((d.get("delais") or {}).get("films") or {}).get("mediane"),
         "file_sonarr": (files.get("sonarr") or {}).get("total"), "file_radarr": (files.get("radarr") or {}).get("total"),
         "morts_en_file": sum(len(f.get("morts") or []) for f in files.values()),
-        "corbeille_octets": (fin.get("corbeille") or {}).get("octets"), "fantomes": (fin.get("fantomes") or {}).get("total"),
+        "corbeille_octets": (fin.get("corbeille") or {}).get("octets"),
+        "corbeille_rendus": (fin.get("corbeille") or {}).get("rendus"), "fantomes": (fin.get("fantomes") or {}).get("total"),
         "erreurs": len(inst.get("erreurs") or {}),
     }
 
@@ -733,8 +757,14 @@ def page_html(inst: dict[str, Any] | None, histoire: list[dict[str, Any]], lien_
     if fin:
         c = fin["corbeille"]
         morceaux.append("<h2>Fin de vie</h2>")
-        morceaux.append(f"<p>Corbeille : <b>{c['torrents']}</b> torrents, {_taille(c['octets'])} ; {c['seedent']} seedent, "
-                        f"{c['arretes']} sont arrêtés. Elle se vide à la main.</p>")
+        place = _taille(c["octets"])
+        if c.get("rendus") is not None:  # absent d'un instantané écrit avant le 26 décembre 2026
+            place = (f"la vider rendrait <b>{_taille(c['rendus'])}</b> ({place} en comptant chaque torrent à part, "
+                     "cross-seeds compris)")
+            if c.get("retenus"):
+                place += f", et laisserait {_taille(c['retenus'])} qui ont un autre nom ailleurs"
+        morceaux.append(f"<p>Corbeille : <b>{c['torrents']}</b> torrents, {place} ; {c['seedent']} seedent, "
+                        f"{c['arretes']} sont arrêtés. Elle se vide à la main, par sa catégorie dans qBittorrent.</p>")
         fa = fin["fantomes"]
         detail = ", ".join(f"{_e(k)} : {n}" for k, n in fa["par_dossier"].items())
         morceaux.append(f"<p>Jellyfin : <b>{fa['total']}</b> élément(s) sur {fa['items']} dont le fichier n'existe plus"
@@ -759,8 +789,9 @@ def page_html(inst: dict[str, Any] | None, histoire: list[dict[str, Any]], lien_
         lignes = [[_e(h["jour"]), str(h.get("a_regarder", "–")), str(h.get("téléchargement mort", "–")),
                    str(h.get("bloquée à l'import", "–")), str(h.get("introuvable", "–")), _e(_duree(h.get("mediane_films"))),
                    str(h.get("file_sonarr", "–")), str(h.get("file_radarr", "–")), str(h.get("morts_en_file", "–")),
-                   _e(_taille(h.get("corbeille_octets"))), str(h.get("fantomes", "–"))] for h in histoire]
+                   _e(_taille(h["corbeille_rendus"])) if h.get("corbeille_rendus") is not None else "–",
+                   str(h.get("fantomes", "–"))] for h in histoire]
         morceaux.append(_table(["Jour", "À regarder", "Mortes", "Bloquées", "Introuvables", "Médiane films",
-                                "File Sonarr", "File Radarr", "Morts en file", "Corbeille", "Fantômes"], lignes))
+                                "File Sonarr", "File Radarr", "Morts en file", "Rendu par la corbeille", "Fantômes"], lignes))
     morceaux.append("</main></body></html>")
     return "".join(morceaux)
