@@ -49,7 +49,7 @@ def netflix(monkeypatch, tmp_path):
     dossier = tmp_path / "Pokemon.The.Series.S01.Indigo.League.MULTi.1080p.NF.WEB.DDP.AV1-BTT"
     dossier.mkdir()
     etat = {"fichiers": dict(NETFLIX), "episodes": episodes_tvdb(), "commandes": [], "dossier": dossier,
-            "en_place": {}, "qualite": {"quality": {"id": Q1080}}}
+            "en_place": {}, "qualite": {"quality": {"id": Q1080}}, "prise": (Q1080, 0)}
 
     def ecrire():
         for f in dossier.iterdir():
@@ -63,9 +63,12 @@ def netflix(monkeypatch, tmp_path):
         ("GET", "manualimport"): lambda kw: [{"path": str(f), "quality": etat["qualite"], "languages": [{"id": 2}],
                                               "releaseGroup": "BTT", "customFormatScore": 0}
                                              for f in sorted(dossier.iterdir())],
-        ("GET", "episodefile"): lambda kw: [{"id": 9000 + n, "seasonNumber": 1, "quality": {"quality": {"id": q}},
+        ("GET", "episodefile"): lambda kw: [{"id": 9000 + n, "seasonNumber": 1, "quality": {"quality": {"id": q, "name": "en place"}},
                                              "customFormatScore": score} for n, (q, score) in etat["en_place"].items()],
         ("GET", f"series/{SERIE}"): {"id": SERIE, "qualityProfileId": 7},
+        ("GET", "history"): lambda kw: {"records": [{
+            "eventType": "grabbed", "date": "2026-11-21T10:00:00Z", "sourceTitle": dossier.name,
+            "quality": {"quality": {"id": etat["prise"][0], "name": "WEBDL-1080p"}}, "customFormatScore": etat["prise"][1]}]},
         ("GET", "qualityprofile/7"): {"items": [{"quality": {"id": Q480}}, {"quality": {"id": Q1080}}]},
         ("POST", "command"): lambda kw: etat["commandes"].append(kw["json"]) or {},
     }
@@ -172,6 +175,13 @@ def test_rien_a_apporter_confie_a_la_regle_7(netflix, inutile, monkeypatch, simu
     [(apercu, constat)] = inutile
     assert apercu is simulation
     assert constat.startswith("ses 8 vidéo(s), reconnues au titre exact de leur épisode, n'apportent rien")
+
+
+def test_a_qualite_egale_une_prise_mieux_notee_n_est_pas_jetee(netflix, inutile):
+    """Une VF face à des VO de même qualité : son score à la prise dit qu'elle vaut mieux, elle reste dans la file."""
+    pourvoir(netflix, {n: (Q1080, 80) for n in TVDB})
+    netflix["prise"] = (Q1080, 1710)
+    assert importer(netflix) is None and inutile == []
 
 
 def test_rien_a_apporter_mais_une_video_inconnue(netflix, inutile):

@@ -3673,6 +3673,9 @@ def _assist_download(
         if not lies:
             refusees = _rejected_as_no_upgrade(records)
             if refusees:
+                doute = _refusal_doubt(arr, url, cle, dl, media_id, records)
+                if doute:
+                    return ecarte(doute, 7, ctx["apercu"] or IMPORT_ASSIST_INUTILE_DRY_RUN)
                 return _useless(arr, url, cle, dl, records, t, ctx, verdict,
                                 f"{arr.capitalize()} refuse les {refusees} vidéo(s) : la bibliothèque a déjà mieux pour chacune")
             if _matched_by_id(records):
@@ -4391,6 +4394,10 @@ def _import_by_titles(
     if not a_importer:
         if len(reconnus) < len(videos) or plan["doute"]:
             return None  # une vidéo non reconnue, ou impossible à comparer, apporte peut-être quelque chose
+        siens = {e["id"] for e in reconnus.values()}
+        if not _library_better("sonarr", url, cle, media_id, [r for r in records if r.get("episodeId") in siens], dl,
+                               _jugement_arr(records[0])):
+            return None  # à qualité égale, la release vaut peut-être mieux (une VF) : rien ne prouve le contraire
         # Tant que l'import par titre simule, la règle 7 qui en découle simule aussi.
         return _useless("sonarr", url, cle, dl, records, t, dict(ctx, apercu=True) if dry else ctx, verdict,
                         f"ses {len(videos)} vidéo(s), reconnues au titre exact de leur épisode, n'apportent rien : "
@@ -4551,10 +4558,14 @@ def _misnamed(
     p = _in_context(arr, p, cible_nom, _quality_profile(url, cle, cible.get("qualityProfileId")), multi,
                     records[0].get("size") or 0)
     # Règle 7 : un autre import a pu passer devant entre-temps — l'*arr refuserait alors celui-ci.
-    mieux = _library_better(arr, url, cle, media_id, records, p)
+    # Le nom retenu peut ne dire ni la langue ni la qualité : il ne juge pas la release à lui seul.
+    lecture = p.get("parsedMovieInfo" if arr == "radarr" else "parsedEpisodeInfo") or {}
+    mieux = _library_better(arr, url, cle, media_id, records, dl, _jugement_arr(records[0]),
+                            _jugement_arr(dict(p, quality=lecture.get("quality"))))
     if mieux:
+        en_place, lue = mieux
         return _useless(arr, url, cle, dl, records, t, ctx, verdict,
-                        f"la bibliothèque a déjà mieux ({mieux}) que la release {release} ({_release_desc(arr, p)})")
+                        f"la bibliothèque a déjà mieux ({en_place}) que la release {release} ({lue})")
     # Un orphelin a perdu son média dans l'*arr : relu sous le bon nom, il serait reconnu,
     # mais l'import partirait sans film ni série (Import() n'utilise que celui du suivi).
     if records[0].get("orphelin"):
@@ -4591,6 +4602,12 @@ def _misnamed(
 # téléchargement mort dont la bibliothèque a déjà mieux : inutile de le remplacer.
 # Une vidéo unique refusée n'émet aucun event : seul le passage de renfort la voit.
 #
+# Pas de preuve, pas de geste : rien n'est jeté sur la foi d'un seul nom. La release est
+# comparée au fichier en place d'après tous les jugements que l'*arr en a rendus, à
+# commencer par celui de la prise (_library_better). S'ils ne concordent pas, le
+# téléchargement suit son cours : l'*arr l'importe, ou le refuse après avoir lu son audio.
+# Ce refus-là vaut preuve, sauf pour ce qu'il n'a pas pu lire (_refusal_doubt).
+#
 # Le filet hors file. La corbeille attend un signal : un event sur un fichier de la
 # bibliothèque, une ligne de file. Un signal raté n'est jamais rattrapé, et le
 # torrent reste rangé « après import » sans plus servir à rien : un import refusé
@@ -4599,6 +4616,9 @@ def _misnamed(
 
 # Au plus tant de torrents par passage : une telle vague serait suspecte.
 _INUTILE_HORS_FILE_MAX = 10
+
+# Le nom que Sonarr et Radarr donnent à une qualité qu'ils n'ont pas su lire.
+_QUALITE_INCONNUE = "Unknown"
 
 _INUTILE_REJET = re.compile(r"not an upgrade|not a custom format upgrade|not a quality revision upgrade",
                             re.IGNORECASE)
@@ -4653,6 +4673,15 @@ def _upgrade_rules(url: str, cle: str, profil: int | None) -> dict[str, Any]:
             "notes": {f.get("format"): f.get("score") or 0 for f in p.get("formatItems") or [] if f.get("score")}}
 
 
+def _upgrade_closed(regles: dict[str, Any], r: int, s: int) -> str:
+    """Pourquoi l'*arr ne remplacerait plus un fichier (rang `r`, score `s`), quelle que soit la release ; « » sinon."""
+    if not regles["upgrades"]:
+        return "upgrades désactivés dans le profil"
+    if regles["rang_seuil"] is not None and r >= regles["rang_seuil"] and s >= regles["score_seuil"]:
+        return "seuil du profil atteint"
+    return ""
+
+
 def _upgrade_refuse(regles: dict[str, Any], r: int, s: int, r_release: int, score: int) -> str | None:
     """
     Pourquoi l'*arr ne prendrait pas une release (qualité de rang `r_release`, score
@@ -4660,10 +4689,9 @@ def _upgrade_refuse(regles: dict[str, Any], r: int, s: int, r_release: int, scor
     du profil (_upgrade_rules) : None s'il la prendrait, « » quand le fichier a une
     meilleure qualité, ou un score au moins égal.
     """
-    if not regles["upgrades"]:
-        return "upgrades désactivés dans le profil"
-    if regles["rang_seuil"] is not None and r >= regles["rang_seuil"] and s >= regles["score_seuil"]:
-        return "seuil du profil atteint"
+    ferme = _upgrade_closed(regles, r, s)
+    if ferme:
+        return ferme
     if r < r_release or (r == r_release and score >= s + regles["ecart"]):
         return None
     if r == r_release and score > s:
@@ -4671,64 +4699,127 @@ def _upgrade_refuse(regles: dict[str, Any], r: int, s: int, r_release: int, scor
     return ""
 
 
-def _release_desc(arr: str, p: dict[str, Any]) -> str:
-    info = p.get("parsedMovieInfo" if arr == "radarr" else "parsedEpisodeInfo") or {}
-    return f"{((info.get('quality') or {}).get('quality') or {}).get('name')}, score {p.get('customFormatScore')}"
+def _release_rank(regles: dict[str, Any], jugement: dict[str, Any]) -> int | None:
+    """Rang dans le profil de la qualité d'une release (_jugement_arr), par son id, sinon par son nom ; None hors profil."""
+    qid = jugement.get("qualite_id")
+    return regles["rangs"].get(qid if qid is not None else regles["qualites"].get(jugement.get("qualite")))
 
 
-def _library_better(arr: str, url: str, cle: str, media_id: int, records: list[dict[str, Any]],
-                    p: dict[str, Any]) -> str:
+def _files_in_place(arr: str, url: str, cle: str, media_id: int, episodes: set[int]) -> list[dict[str, Any] | None]:
     """
-    Le fichier en place, si l'*arr ne prendrait pas la release `p` (lue par /parse)
-    pour un upgrade. C'est le cas quand le profil interdit les upgrades, quand le
-    fichier atteint le seuil (rang et score), quand sa qualité est de rang
-    supérieur, ou quand, à rang égal, la release n'apporte pas l'écart minimal de
-    score du profil.
-
-    The Greatest Hits, le 2026-11-29 : la VOSTFR en place notait 51, la MULTi morte
-    70, et Radarr exige 20 points de plus. L'ancienne comparaison (70 > 51) laissait
-    la MULTi attendre un seeder, alors que Radarr l'aurait refusée.
-
-    Pour une série, chaque épisode de la file doit avoir un tel fichier. "" sinon,
-    ou dans le doute.
+    Le fichier en place du film, ou de chacun de ces épisodes (None pour un épisode qui
+    n'en a pas). Vide si on ne peut pas le dire : aucun épisode, ou l'un d'eux inconnu.
     """
-    info = p.get("parsedMovieInfo" if arr == "radarr" else "parsedEpisodeInfo") or {}
-    q_release = ((info.get("quality") or {}).get("quality") or {}).get("id")
-    score = p.get("customFormatScore")
-    if q_release is None or score is None:
-        return ""
     if arr == "radarr":
-        media = _arr_request("GET", url, cle, f"movie/{media_id}") or {}
-        en_place = _arr_request("GET", url, cle, "moviefile", params={"movieId": media_id}) or []
-    else:
-        media = _arr_request("GET", url, cle, f"series/{media_id}") or {}
-        voulus = {r.get("episodeId") for r in records if r.get("episodeId")}
-        fichiers = {f["id"]: f for f in _arr_request("GET", url, cle, "episodefile", params={"seriesId": media_id}) or []}
-        episodes = [e for e in _arr_request("GET", url, cle, "episode", params={"seriesId": media_id}) or []
-                    if e.get("id") in voulus]
-        if not voulus or len(episodes) != len(voulus):
-            return ""
-        en_place = [fichiers.get(e.get("episodeFileId")) for e in episodes]
-    regles = _upgrade_rules(url, cle, media.get("qualityProfileId"))
-    rang = regles["rangs"]
-    r_release = rang.get(q_release)
-    if not en_place or r_release is None:
-        return ""
+        return list(_arr_request("GET", url, cle, "moviefile", params={"movieId": media_id}) or [])
+    fichiers = {f["id"]: f for f in _arr_request("GET", url, cle, "episodefile", params={"seriesId": media_id}) or []}
+    trouves = [e for e in _arr_request("GET", url, cle, "episode", params={"seriesId": media_id}) or []
+               if e.get("id") in episodes]
+    return [fichiers.get(e.get("episodeFileId")) for e in trouves] if len(trouves) == len(episodes) else []
+
+
+def _library_better(arr: str, url: str, cle: str, media_id: int, records: list[dict[str, Any]], dl: str,
+                    *autres: dict[str, Any] | None) -> tuple[str, str] | None:
+    """
+    La preuve que la bibliothèque a déjà au moins aussi bien que ce téléchargement :
+    (le fichier en place, la release telle que l'*arr l'a jugée) ; None sans preuve, et
+    rien n'est alors jeté.
+
+    L'*arr juge une release sur un nom, et ce nom change en route : le titre du tracker à
+    la prise, avec les langues de son indexeur ; celui du torrent dans la file ; celui que
+    la règle 2 lui referait. La preuve part du jugement de la prise, noté dans son
+    historique ; `autres` : ceux qu'il a rendus depuis (_jugement_arr). Pour chaque
+    fichier que l'*arr remplacerait encore (_upgrade_closed), tous doivent refuser la
+    release, dont un au moins sur une qualité connue : « Unknown » veut dire que l'*arr
+    n'a pas su lire le nom, et la langue y manque peut-être aussi.
+
+    L'autre monde, le 14 décembre 2026 : sa VF, notée 1710 à la prise, a été jetée sur le
+    nom interne du torrent, « L'autre monde S01 intégrale-NoTag » (Unknown, -20), alors
+    que la bibliothèque n'avait que du japonais, à 80.
+
+    La règle suivie est celle de l'*arr, d'après le profil. The Greatest Hits, le
+    29 novembre 2026 : la VOSTFR en place notait 51, la MULTi morte 70, et Radarr exige 20
+    points de plus. Pour une série, chaque épisode de `records` doit avoir un tel fichier.
+    """
+    prise = _jugement_arr(_grab_history(url, cle, dl))
+    if not prise:
+        return None
+    jugements = [prise, *(j for j in autres if j)]
+    en_place = _files_in_place(arr, url, cle, media_id, {r["episodeId"] for r in records if r.get("episodeId")})
+    if not en_place:
+        return None
+    fiche = _arr_request("GET", url, cle, f"{'movie' if arr == 'radarr' else 'series'}/{media_id}") or {}
+    regles = _upgrade_rules(url, cle, fiche.get("qualityProfileId"))
+    lisible = any(j["qualite"] != _QUALITE_INCONNUE for j in jugements)
     raisons: set[str] = set()
     for f in en_place:
-        r = rang.get((((f or {}).get("quality") or {}).get("quality") or {}).get("id"))
+        r = regles["rangs"].get((((f or {}).get("quality") or {}).get("quality") or {}).get("id"))
         s = (f or {}).get("customFormatScore")
         if r is None or s is None:
-            return ""
-        raison = _upgrade_refuse(regles, r, s, r_release, score)
-        if raison is None:
-            return ""
-        if raison:
-            raisons.add(raison)
+            return None
+        ferme = _upgrade_closed(regles, r, s)
+        if ferme:
+            raisons.add(ferme)
+            continue
+        for j in jugements:
+            r_release = _release_rank(regles, j)
+            refus = _upgrade_refuse(regles, r, s, r_release, j["score"]) if r_release is not None else None
+            if refus is None or not lisible:
+                return None
+            if refus:
+                raisons.add(refus)
     f = en_place[0]
     return (f"{f['quality']['quality']['name']}, score {f['customFormatScore']}"
             + (f", pour les {len(en_place)} épisodes" if len(en_place) > 1 else "")
-            + (f", {' ; '.join(sorted(raisons))}" if raisons else ""))
+            + (f", {' ; '.join(sorted(raisons))}" if raisons else ""),
+            " ; ".join(dict.fromkeys(f"{j['qualite']}, score {j['score']}" for j in jugements)))
+
+
+def _refusal_doubt(arr: str, url: str, cle: str, dl: str, media_id: int, records: list[dict[str, Any]]) -> str:
+    """
+    L'*arr a refusé chaque vidéo d'un téléchargement : son refus dément-il ce que la prise
+    annonçait ? Le constat s'il ne le prouve pas, et si elle apportait du français à un
+    fichier en place qui n'en a pas ; « » sinon.
+
+    À l'import, l'*arr lit la langue des pistes audio, si elles la disent ; sinon il s'en
+    remet aux noms, puis à la langue originale. Une VF aux pistes sans langue passe alors
+    pour une VO, et la langue originale, lue seule, ne prouve rien. Une autre langue, si :
+    Dragon Ball Super Beerus, le 24 décembre 2026, annoncé en français, avait huit pistes
+    audio, dont aucune en français. Quant aux sous-titres, l'*arr ne les lit jamais : une
+    VOSTFR passe pour une VO si le nom de ses fichiers ne le dit pas.
+    """
+    prise = _jugement_arr(_grab_history(url, cle, dl))
+    if not prise:
+        return ""
+    marques = set(_vostfr_formats(url, cle).values())
+    vf = _LANGUE_FRENCH in prise["langues"]
+    if not vf and not marques & set(prise["formats"]):
+        return ""
+
+    def sans_ce_francais(f: dict[str, Any]) -> bool:
+        """Le fichier en place n'a pas ce que la prise annonçait, d'après ses pistes et le jugement de l'*arr."""
+        audio, sous = _pistes_francaises(f.get("mediaInfo")) or (False, False)
+        audio = audio or _LANGUE_FRENCH in {x.get("id") for x in f.get("languages") or []}
+        sous = sous or bool(marques & {c.get("name") for c in f.get("customFormats") or []})
+        return not audio and (vf or not sous)
+
+    en_place = _files_in_place(arr, url, cle, media_id, {r["episodeId"] for r in records if r.get("episodeId")})
+    if not any(f and sans_ce_francais(f) for f in en_place):
+        return ""
+    if _library_better(arr, url, cle, media_id, records, dl):
+        return ""  # moins bonne même en tenant sa promesse : la résolution passe avant la langue dans le profil 4K
+    nom = arr.capitalize()
+    if not vf:
+        return (f"la prise annonçait une VOSTFR, {nom} la refuse sans lire ses sous-titres, et un fichier en place n'a "
+                "aucun français : à voir à la main")
+    lues = {x.get("id") for v in _arr_request("GET", url, cle, "manualimport", timeout=300,
+                                              params={"downloadId": dl.upper(), "filterExistingFiles": "false"}) or []
+            for x in v.get("languages") or []}
+    fiche = _arr_request("GET", url, cle, f"{'movie' if arr == 'radarr' else 'series'}/{media_id}") or {}
+    if lues - {_LANGUE_INCONNUE, (fiche.get("originalLanguage") or {}).get("id")}:
+        return ""  # l'*arr a lu les pistes, et refuse en connaissance de cause
+    return (f"la prise annonçait du français, que {nom} ne trouve pas dans ses vidéos (pistes sans langue ?), et un "
+            "fichier en place n'en a pas : à voir à la main")
 
 
 def _useless(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any]], t: dict[str, Any],
@@ -4857,12 +4948,13 @@ def _trapped(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any]
     return verdict, True
 
 
-def _no_longer_used(t: dict[str, Any]) -> tuple[str, str, str, str] | None:
+def _no_longer_used(t: dict[str, Any]) -> tuple[str, str, str, str, bool] | None:
     """
-    L'*arr qui a pris ce torrent, et le constat, si la bibliothèque n'en utilise plus
-    rien et a tout par d'autres fichiers ; None sinon, ou dans le doute. Les inodes
-    sont lus sur le disque, pas dans l'index : un import à la main n'y figure qu'à
-    la sync suivante.
+    L'*arr qui a pris ce torrent, le constat, et la preuve qu'il ne sert plus, si la
+    bibliothèque n'en utilise plus rien et a tout par d'autres fichiers ; None sinon. La
+    preuve manque quand rien ne dit que ces fichiers valent la release (_library_better) :
+    une VF peut avoir cédé sa place à une VO. Les inodes sont lus sur le disque, pas dans
+    l'index : un import à la main n'y figure qu'à la sync suivante.
     """
     for arr, url, cle in _assist_arrs():
         rep = _arr_request("GET", url, cle, "history",
@@ -4880,20 +4972,30 @@ def _no_longer_used(t: dict[str, Any]) -> tuple[str, str, str, str] | None:
     # Rien à juger, ou bibliothèque absente (montage perdu) : on ne conclut rien.
     if not videos or not inodes or any(os.stat(v).st_ino in inodes for v in videos):
         return None
-    if arr == "radarr":
-        en_place = _arr_request("GET", url, cle, "moviefile", params={"movieId": media}) or []
-    else:
-        voulus = {g.get("episodeId") for g in grabs if g.get("episodeId")}
-        fichiers = {f["id"]: f for f in _arr_request("GET", url, cle, "episodefile", params={"seriesId": media}) or []}
-        episodes = [e for e in _arr_request("GET", url, cle, "episode", params={"seriesId": media}) or []
-                    if e.get("id") in voulus]
-        if len(episodes) != len(voulus):
-            return None
-        en_place = [fichiers.get(e.get("episodeFileId")) for e in episodes]
+    en_place = _files_in_place(arr, url, cle, media, {g["episodeId"] for g in grabs if g.get("episodeId")})
     if not en_place or not all(f and os.path.exists(f.get("path") or "") for f in en_place):
         return None
-    return arr, url, cle, (f"hors de la file, aucune de ses {len(videos)} vidéo(s) n'est dans la bibliothèque, "
-                           "qui a déjà tout par d'autres fichiers")
+    constat = (f"hors de la file, aucune de ses {len(videos)} vidéo(s) n'est dans la bibliothèque, "
+               "qui a déjà tout par d'autres fichiers")
+    mieux = _library_better(arr, url, cle, media, grabs, t["hash"])
+    if mieux:
+        return arr, url, cle, f"{constat}, au moins aussi bons ({mieux[0]}) que la release ({mieux[1]})", True
+    prise = _jugement_arr(_grab_history(url, cle, t["hash"]))
+    note = f"{prise['qualite']}, score {prise['score']} à la prise" if prise else "prise sans note"
+    return arr, url, cle, f"{constat}, mais rien ne prouve qu'ils valent la release ({note})", False
+
+
+def _useless_doubt(arr: str, dl: str, titre: str, verdict: dict[str, Any], constat: str,
+                   ctx: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Le torrent ne sert plus, mais vaut peut-être mieux que ce qui l'a remplacé : il reste, et c'est dit une seule fois."""
+    dry = ctx["apercu"] or IMPORT_ASSIST_INUTILE_DRY_RUN
+    details = f"{constat} → laissé en place, à voir à la main"
+    verdict.update(decision="useless-doubt", reason=details)
+    if _assist_last(dl, "useless-doubt", dry) is not None:
+        return verdict, False
+    _assist_record(dl, arr, titre, "useless-doubt", details, dry, 7)
+    _assist_log(7, "⚠", arr, titre, details, dry)
+    return verdict, True
 
 
 def run_forgotten(en_file: set[str], ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
@@ -4901,8 +5003,9 @@ def run_forgotten(en_file: set[str], ctx: dict[str, Any]) -> tuple[list[dict[str
     Règle 7, le filet hors file : un torrent fini depuis plus de CLEANUP_GRACE_HOURS,
     rangé dans une catégorie après import, qu'un *arr a pris et que la bibliothèque
     n'utilise plus. Il part en corbeille, où il continue de seeder. Un torrent qui en
-    est déjà sorti n'y retourne pas : quelqu'un l'a voulu. Retourne (verdicts,
-    journalisés maintenant).
+    est déjà sorti n'y retourne pas : quelqu'un l'a voulu. Sans la preuve que la
+    bibliothèque a au moins aussi bien, il reste, et c'est dit une fois (`useless-doubt`).
+    Retourne (verdicts, journalisés maintenant).
     """
     try:
         rangees: set[str] = set()
@@ -4936,9 +5039,12 @@ def run_forgotten(en_file: set[str], ctx: dict[str, Any]) -> tuple[list[dict[str
             if nouveaux >= _INUTILE_HORS_FILE_MAX:
                 attente += 1
                 continue
-            arr, url, cle, constat = inutile
-            verdict, nouveau = _useless(arr, url, cle, dl, [{"title": titre}], t, ctx,
-                                        {"arr": arr, "download_id": dl, "title": titre}, constat)
+            arr, url, cle, constat, prouve = inutile
+            verdict = {"arr": arr, "download_id": dl, "title": titre}
+            if prouve:
+                verdict, nouveau = _useless(arr, url, cle, dl, [{"title": titre}], t, ctx, verdict, constat)
+            else:
+                verdict, nouveau = _useless_doubt(arr, dl, titre, verdict, constat, ctx)
         except Exception as e:
             # Un torrent en erreur n'empêche pas de traiter les suivants.
             log.error("  ⚠ [%s] %s en erreur (%s)", _regle(7), titre, e)
@@ -5346,8 +5452,12 @@ def _jugement_arr(source: dict[str, Any]) -> dict[str, Any] | None:
     Le jugement de l'*arr sur une release, tel qu'il l'a rendu à la prise, avec l'indexeur
     et la taille : le payload du webhook « Grab » (release, customFormatInfo), ou une ligne
     de sa file. Qualité (son nom, et son id quand la file le donne), score de formats, noms
-    des formats, langues. None s'il manque la qualité ou le score.
+    des formats, langues. Ou une prise de son historique, notée avec le profil actuel. None
+    s'il manque la qualité ou le score, ou si la ligne a perdu son média : l'*arr ne sait
+    plus la noter.
     """
+    if source.get("orphelin"):
+        return None
     release = source.get("release") if isinstance(source.get("release"), dict) else source
     info = source.get("customFormatInfo") if isinstance(source.get("customFormatInfo"), dict) else {}
     qualite = release.get("quality")
@@ -5597,6 +5707,13 @@ def _marque_vostfr(s: dict[str, Any]) -> bool:
         return False  # syntaxe propre au moteur .NET de l'*arr : rien ne se déduit
 
 
+def _vostfr_formats(url: str, cle: str, formats: list[dict[str, Any]] | None = None) -> dict[int, str]:
+    """Les formats de l'*arr qui lisent la marque VOSTFR d'un titre : id → nom."""
+    formats = (_arr_request("GET", url, cle, "customformat") or []) if formats is None else formats
+    return {cf["id"]: cf.get("name") or "" for cf in formats if cf.get("id") is not None
+            and any(_marque_vostfr(s) and not s.get("negate") for s in cf.get("specifications") or [])}
+
+
 def _format_de_langue(cf: dict[str, Any]) -> bool:
     """Format qui ne parle que de langue : conditions de langue, et marques VOSTFR du titre."""
     specs = cf.get("specifications") or []
@@ -5663,14 +5780,12 @@ def _grab_sans_gain(arr: str, url: str, cle: str, fiche: dict[str, Any], attendu
     if not en_place or None in pistes or not any(audio or sous for audio, sous in pistes):
         return ""
     regles = _upgrade_rules(url, cle, fiche.get("qualityProfileId"))
-    qid = prise.get("qualite_id")
-    r_prise = regles["rangs"].get(qid if qid is not None else regles["qualites"].get(prise.get("qualite")))
+    r_prise = _release_rank(regles, prise)
     if r_prise is None:
         return ""
     formats = _arr_request("GET", url, cle, "customformat") or []
     de_langue = {cf["id"]: cf for cf in formats if cf.get("id") is not None and _format_de_langue(cf)}
-    marques = {cf.get("id") for cf in formats
-               if any(_marque_vostfr(s) and not s.get("negate") for s in cf.get("specifications") or [])}
+    vostfr = _vostfr_formats(url, cle, formats)
     originale = (fiche.get("originalLanguage") or {}).get("id", _LANGUE_INCONNUE)
     score = prise["score"]
     constats = []
@@ -5681,7 +5796,7 @@ def _grab_sans_gain(arr: str, url: str, cle: str, fiche: dict[str, Any], attendu
             return ""
         if _upgrade_refuse(regles, r, s, r_prise, score) is not None:
             return ""  # l'*arr lui-même ne la prendrait pas pour ce fichier : rien à corriger
-        reel = _score_reel(f, audio, sous, de_langue, regles["notes"], marques, originale)
+        reel = _score_reel(f, audio, sous, de_langue, regles["notes"], set(vostfr), originale)
         raison = _upgrade_refuse(regles, r, reel, r_prise, score)
         if raison is None:
             return ""  # un vrai upgrade de ce fichier
@@ -5700,9 +5815,8 @@ def _grab_sans_gain(arr: str, url: str, cle: str, fiche: dict[str, Any], attendu
         sujet = f"le fichier en place a déjà {pistes_fr}, que {nom_arr} ne voit pas à son nom ; il noterait"
     else:
         sujet = f"les {n} fichiers en place ont déjà {pistes_fr}, que {nom_arr} ne voit pas à leur nom ; le premier noterait"
-    noms_marques = {cf.get("name") for cf in formats if cf.get("id") in marques}
     langue = ("VF" if _LANGUE_FRENCH in (prise.get("langues") or [])
-              else "VOSTFR" if set(prise.get("formats") or []) & noms_marques else "VO")
+              else "VOSTFR" if set(prise.get("formats") or []) & set(vostfr.values()) else "VO")
     pourquoi = raison or "elle n'a pas mieux"
     return f"sans gain de langue : {sujet} {reel} au lieu de {s}, la prise ({langue}) {score} : {pourquoi}"
 
@@ -8367,7 +8481,9 @@ def _note_simulee(cle: str, arr: str, titre: str, regle: int, decision: str, suj
 def _grab_history(url: str, cle: str, dl: str) -> dict[str, Any]:
     """La prise de ce téléchargement dans l'historique de l'*arr, la plus récente ; {} si on ne la trouve pas."""
     try:
-        rep = _arr_request("GET", url, cle, "history", params={"downloadId": dl.upper(), "pageSize": 50}) or {}
+        # Seulement les prises (eventType 1) : les imports d'un grand pack rempliraient la page à eux seuls.
+        rep = _arr_request("GET", url, cle, "history",
+                           params={"downloadId": dl.upper(), "pageSize": 50, "eventType": 1}) or {}
     except Exception as e:
         log.warning("  Prise de %s illisible (%s)", dl, e)
         return {}
@@ -9786,14 +9902,12 @@ def _race_try(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any
     verdict: dict[str, Any] = {"arr": arr, "download_id": dl, "title": titre}
     depuis = _dead_desc(ctx["torrents"].get(dl), inactif)
     if not course:
-        # La qualité et le score que l'*arr donne à cette release, tels que les lit _library_better.
-        info = "parsedMovieInfo" if arr == "radarr" else "parsedEpisodeInfo"
-        p = {info: {"quality": records[0].get("quality")}, "customFormatScore": records[0].get("customFormatScore")}
-        mieux = _library_better(arr, url, cle, media, records, p)
+        mieux = _library_better(arr, url, cle, media, records, dl, _jugement_arr(records[0]))
         if mieux:
+            en_place, lue = mieux
             t = ctx["torrents"][dl]
             return _useless(arr, url, cle, dl, records, t, ctx, verdict,
-                            f"{depuis}, et la bibliothèque a déjà mieux ({mieux}) que cette release ({_release_desc(arr, p)})",
+                            f"{depuis}, et la bibliothèque a déjà mieux ({en_place}) que cette release ({lue})",
                             arreter=not _must_seed(t))
     sans_objet = _race_pointless(arr, url, cle, media, episodes)
     if sans_objet:

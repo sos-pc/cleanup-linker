@@ -227,9 +227,40 @@ def test_instantane(services):
     assert f["sonarr"]["bloques"][0]["detail"] == "release was matched by ID"
     assert f["sonarr"]["medias"] == [{"media": "Pokémon", "total": 2, "recents": 2, "morts": 1, "emballement": False}]
     fin = inst["fin_de_vie"]
-    assert fin["corbeille"] == {"torrents": 1, "octets": 2e9, "seedent": 0, "arretes": 1}
+    assert fin["corbeille"] == {"torrents": 1, "octets": 2e9, "rendus": 0, "retenus": 0, "seedent": 0, "arretes": 1}
     assert fin["erreurs"] == [{"nom": "High School Musical 3", "categorie": "Films", "etat": "missingFiles"}]
     assert inst["resume"]["a_regarder"] == 2 and inst["resume"]["morts_en_file"] == 2
+
+
+def test_gain_reel_de_la_corbeille(tmp_path):
+    """
+    2,96 To annoncés le 26 décembre 2026, pour 1,95 To rendus : un cross-seed partage son fichier, par un lien ou par le
+    même dossier, et un fichier qui a un autre nom ailleurs reste sur le disque.
+    """
+    seul, partage, ailleurs = (tmp_path / n for n in ("Seul", "Partage", "Ailleurs"))
+    for d in (seul, partage, ailleurs):
+        d.mkdir()
+        (d / "video.mkv").write_bytes(b"x" * 50_000)
+    (tmp_path / "Croise").mkdir()
+    (tmp_path / "Croise" / "Autre nom.mkv").hardlink_to(partage / "video.mkv")
+    (tmp_path / "Bibliotheque.mkv").hardlink_to(ailleurs / "video.mkv")
+    un = (seul / "video.mkv").stat().st_blocks * 512
+    corbeille = [{"content_path": str(seul)}, {"content_path": str(partage)}, {"content_path": str(tmp_path / "Croise")},
+                 {"content_path": str(partage)}, {"content_path": str(ailleurs / "video.mkv")},
+                 {"content_path": str(tmp_path / "Jamais commencé")}]
+    assert un > 0 and etat._gain_corbeille(corbeille) == {"rendus": 2 * un, "retenus": un}
+
+
+def test_la_page_dit_ce_que_rendrait_la_corbeille(services):
+    inst = etat.calculer(MAINTENANT)
+    inst["fin_de_vie"]["corbeille"].update(octets=2.96e12, rendus=1.95e12, retenus=9e9)
+    page = etat.page_html(inst, [{"jour": "2026-12-25", "corbeille_octets": 3e12},
+                                 {"jour": "2026-12-26", "corbeille_octets": 2.96e12, "corbeille_rendus": 1.95e12}], "/etat", MAINTENANT)
+    assert "la vider rendrait <b>1,95 To</b> (2,96 To en comptant chaque torrent à part" in page
+    assert "laisserait 9,00 Go qui ont un autre nom ailleurs" in page
+    assert "Rendu par la corbeille" in page and "<td>1,95 To</td>" in page and "3,00 To" not in page
+    del inst["fin_de_vie"]["corbeille"]["rendus"]  # un instantané écrit par la version précédente
+    assert "rendrait" not in etat.page_html(inst, [], "/etat", MAINTENANT)
 
 
 def test_emballement_signale(services):

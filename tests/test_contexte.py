@@ -210,7 +210,12 @@ PARKING = "Parking.2024.MULTi.1080p.WEB.H264-GRP"
 
 
 def routes_parking(indexeur):
-    """Radarr, profil 7 réduit : la VOSTFR en place note 51, un upgrade demande 20 points de plus."""
+    """
+    Radarr, profil 7 réduit : la VOSTFR en place note 51, un upgrade demande 20 points de plus. La prise est notée 30,
+    comme au /parse : seul l'indexeur, relu au renommage, départage une MULTi française d'une autre.
+    """
+    webdl = {"quality": {"id": 3, "name": "WEBDL-1080p"}}
+
     def parse(kwargs):
         titre = kwargs["params"]["title"]
         if titre != PARKING:
@@ -224,10 +229,11 @@ def routes_parking(indexeur):
               "cutoff": 1001, "cutoffFormatScore": 150, "minUpgradeFormatScore": 20, "upgradeAllowed": True,
               "formatItems": [{"format": 1, "score": -20}, {"format": 16, "score": 50}, {"format": 17, "score": 101}]}
     return {
-        ("GET", "history"): {"records": [{"eventType": "grabbed", "sourceTitle": PARKING, "date": "2026-11-30T10:00:00Z"}]},
+        ("GET", "history"): {"records": [{"eventType": "grabbed", "sourceTitle": PARKING, "date": "2026-11-30T10:00:00Z",
+                                          "quality": webdl, "customFormatScore": 30}]},
         ("GET", "parse"): parse,
         ("GET", "movie/706"): {"id": 706, "title": "Parking", "qualityProfileId": 7},
-        ("GET", "moviefile"): [{"quality": {"quality": {"id": 3, "name": "WEBDL-1080p"}}, "customFormatScore": 51}],
+        ("GET", "moviefile"): [{"quality": webdl, "customFormatScore": 51}],
         ("GET", "qualityprofile/7"): profil,
         ("GET", "customformat"): [f for f in BANC["radarr"]["formats"] if f["id"] in (1, 17)],
         ("GET", "indexer"): BANC["radarr"]["indexeurs"],
