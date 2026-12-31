@@ -1223,7 +1223,7 @@ Elles viennent d'un contrôle quotidien, au premier quart d'heure passé 6 h, da
 | `français en corbeille` | Un torrent fini de la corbeille a été pris pour du français, et le fichier en place n'a pas de VF : à remettre avant de vider la corbeille | chaque jour |
 | `VF remplacée` | Un upgrade a remplacé une VF par un fichier sans VF | non |
 | `langue promise absente` | La prise annonçait une VF ou une VOSTFR, et les pistes du fichier importé disent le contraire | non |
-| `repris en boucle` | Le même film ou épisode a été importé de trois téléchargements en 14 jours | à chaque nouvel import |
+| `repris en boucle` | Le même film ou épisode a été remplacé au moins deux fois en 14 jours sans y gagner, ni en note ni en définition. Une VO, puis une VOSTFR, puis une VF, ce n'est pas une boucle | à chaque remplacement de plus |
 | `téléchargement en retard` | Un film ou un épisode attendu, pris depuis plus de 24 h : plus rien reçu depuis un jour, ou plus de deux jours encore à ce rythme, et aucune autre version qui avance | chaque jour, pendant 14 jours |
 | `import coincé` | Un téléchargement fini depuis plus de 3 h, toujours pas importé | chaque jour |
 | `indexeur en panne` | Un indexeur activé dans Prowlarr, sans aucune réussite depuis plus de 24 h | chaque jour |

@@ -188,11 +188,49 @@ def test_langue_promise_une_ligne_par_saison(arr):
     assert alertes._imports(arr(), MAINTENANT - H, MAINTENANT) == []
 
 
-def test_batman_repris_en_boucle(arr):
+def _suite(*imports):
+    """Les imports d'un même titre, du plus ancien au plus récent : (âge, note du fichier rangé, définition)."""
+    return [{**_import(c * 40, il_y_a=age), "customFormatScore": note, "quality": {"quality": {"resolution": definition}}}
+            for c, (age, note, definition) in zip("abcdef", imports)]
+
+
+# Batman: Knightfall Part 2, en décembre 2026 : chaque VOSTFR était notée 631 à la prise, et 80 une fois rangée.
+BATMAN = [("2026-12-09T22:42", 80, 2160), ("2026-12-12T01:09", 80, 1080), ("2026-12-13T11:50", 80, 1080),
+          ("2026-12-13T17:16", 80, 1080), ("2026-12-15T18:49", 80, 1080), ("2026-12-22T16:16", 631, 2160)]
+
+
+@pytest.mark.parametrize("matin,fois", [
+    ("2026-12-12", None),  # un seul remplacement pour rien
+    ("2026-12-14", 3),
+    ("2026-12-15", None),  # rien depuis la veille
+    ("2026-12-16", 4),
+    ("2026-12-23", None),  # celui du 22 a rapporté 551 points
+])
+def test_batman_repris_en_boucle(arr, matin, fois):
+    controle = alertes.etat._ts(f"{matin}T06:00:00Z")
+    ages = [(controle - alertes.etat._ts(f"{quand}:00Z"), note, definition) for quand, note, definition in BATMAN]
     arr.titre = "Batman: Knightfall Part 2"
-    arr.historique = [_import(c * 40, il_y_a=jours * J + H) for c, jours in zip("abcdef", (11, 10, 8, 5, 3, 0))]
-    assert alertes._imports(arr("radarr"), MAINTENANT - J, MAINTENANT) == [
-        "repris en boucle : Batman: Knightfall Part 2 : importé 6 fois en 14 jours"]
+    arr.historique = _suite(*(a for a in ages if a[0] > 0))[::-1]  # l'ordre de l'historique ne compte pas
+    lignes = alertes._imports(arr("radarr"), MAINTENANT - J, MAINTENANT)
+    assert lignes == ([f"repris en boucle : Batman: Knightfall Part 2 : remplacé {fois} fois en 14 jours, sans gain"] if fois else [])
+
+
+@pytest.mark.parametrize("suite", [
+    [(29 * H, 100, 1080), (25 * H, 23100, 1080), (2 * H, 23650, 1080)],                              # Hunger Games, le jour de sa sortie
+    [(25 * H, 80, 1080), (3 * H, 631, 1080), (2 * H, 2080, 1080)],                                   # Clayface : VO, VOSTFR, VF
+    [(45 * H, 80, 1080), (42 * H, 2151, 1080), (12 * H, 2171, 2160), (11 * H, 2211, 2160), (H, 2231, 2160)],  # Resident Evil
+    [(30 * H, 500, 720), (20 * H, 400, 1080), (2 * H, 300, 2160)],                                   # profil 4K : la définition d'abord
+])
+def test_un_titre_ameliore_n_est_pas_une_boucle(arr, suite):
+    arr.historique = _suite(*suite)
+    assert alertes._imports(arr("radarr"), MAINTENANT - J, MAINTENANT) == []
+
+
+def test_une_version_qui_revient_compte_dans_la_boucle(arr):
+    """Deux versions qui se remplacent l'une l'autre : trois imports, deux téléchargements."""
+    arr.historique = [_import("a" * 40, il_y_a=9 * H), _import("b" * 40, il_y_a=6 * H), _import("a" * 40, il_y_a=3 * H)]
+    [ligne] = alertes._imports(arr(), MAINTENANT - J, MAINTENANT)
+    assert ligne == "repris en boucle : Now and Then, Here and There S01E01 : remplacé 2 fois en 14 jours, sans gain"
 
 
 @pytest.mark.parametrize("imports", [
@@ -352,12 +390,12 @@ def test_un_service_muet_est_une_alerte_et_n_arrete_pas_les_autres(services, mon
     def imports(arr, depuis, maintenant):
         if arr.nom == "sonarr":
             raise requests.ConnectionError("Max retries exceeded, apikey=" + "0123456789abcdef" * 2)
-        return ["repris en boucle : Cure : importé 3 fois en 14 jours"]
+        return ["repris en boucle : Cure : remplacé 2 fois en 14 jours, sans gain"]
 
     monkeypatch.setattr(alertes, "_imports", imports)
     lignes, vus = alertes.controler(MAINTENANT, {"sonarr": 5.0, "radarr": 5.0})
     assert lignes[0].startswith("contrôle impossible : imports, sonarr (ConnectionError : ") and "0123456789abcdef" not in lignes[0]
-    assert lignes[1:] == ["repris en boucle : Cure : importé 3 fois en 14 jours"]
+    assert lignes[1:] == ["repris en boucle : Cure : remplacé 2 fois en 14 jours, sans gain"]
     assert vus == {"sonarr": 5.0, "radarr": MAINTENANT}  # les imports de Sonarr seront vus au prochain contrôle
 
 

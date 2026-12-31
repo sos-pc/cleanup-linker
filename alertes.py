@@ -34,8 +34,8 @@ _HEURE, _JOUR = 3600, 86400
 _CONTROLE = 6                  # le contrôle du jour : au premier réveil passé 6 h, à l'heure des logs
 _REVEIL = 15 * 60
 _LIGNES_MAX = 10               # par sorte d'alerte ; au-delà, les autres sont comptées
-# Un même film ou épisode importé 3 fois en 14 jours : la même place prise et reprise.
-_REPRISES, _REPRISES_FENETRE = 3, 14 * _JOUR
+# Un même film ou épisode remplacé 2 fois en 14 jours sans y gagner : la même place prise et reprise.
+_REPRISES, _REPRISES_FENETRE = 2, 14 * _JOUR
 # En décembre 2026, 95 % des prises étaient importées en moins de 9 h. Passé un jour, un
 # titre attendu est en retard si rien n'arrive plus, ou s'il lui faut encore deux jours.
 _RETARD, _RETARD_RESTE = _JOUR, 2 * _JOUR
@@ -222,19 +222,30 @@ def _sans_la_langue(arr: _Arr, imports: list[dict[str, Any]]) -> list[str]:
     return [f"langue promise absente : {arr.titre(media, items)} : {constat}" for (media, constat), items in manques.items()]
 
 
+def _sans_gain(avant: dict[str, Any], apres: dict[str, Any]) -> bool:
+    """Le nouveau fichier ne vaut pas plus, ni en note ni en définition, que celui qu'il remplace."""
+    def valeurs(h: dict[str, Any]) -> tuple[int, int]:
+        return h.get("customFormatScore") or 0, ((h.get("quality") or {}).get("quality") or {}).get("resolution") or 0
+    return all(b <= a for a, b in zip(valeurs(avant), valeurs(apres)))
+
+
 def _repris_en_boucle(arr: _Arr, imports: list[tuple[float, dict[str, Any]]], depuis: float) -> list[str]:
-    """Le même film ou épisode, importé d'au moins _REPRISES téléchargements : Batman Knightfall, six fois en décembre 2026."""
-    par_item: dict[tuple[int, int], dict[str, float]] = collections.defaultdict(dict)
-    for quand, h in imports:
-        dls = par_item[(h[arr.media], h[arr.item])]
-        dl = h.get("downloadId") or h["date"]
-        dls[dl] = max(quand, dls.get(dl, 0))
+    """
+    Le même film ou épisode, remplacé au moins _REPRISES fois pour rien. Batman Knightfall 2,
+    quatre fois en décembre 2026 : une VOSTFR notée 631 à la prise, 80 une fois rangée. Une VO,
+    puis une VOSTFR, puis une VF, c'est le chemin normal d'une sortie récente.
+    """
+    par_item: dict[tuple[int, int], list[tuple[float, dict[str, Any]]]] = collections.defaultdict(list)
+    for quand, h in sorted(imports, key=lambda i: i[0]):
+        par_item[(h[arr.media], h[arr.item])].append((quand, h))
     repris: dict[int, dict[int, int]] = collections.defaultdict(dict)
-    for (media, item), dls in par_item.items():
-        if len(dls) >= _REPRISES and max(dls.values()) > depuis:
-            repris[media][item] = len(dls)
-    return [f"repris en boucle : {arr.titre(media, items)} : importé {max(items.values())} fois en "
-            f"{_REPRISES_FENETRE // _JOUR} jours" for media, items in repris.items()]
+    for (media, item), suite in par_item.items():
+        pour_rien = [quand for (_, avant), (quand, apres) in zip(suite, suite[1:])
+                     if (not apres.get("downloadId") or apres["downloadId"] != avant.get("downloadId")) and _sans_gain(avant, apres)]
+        if len(pour_rien) >= _REPRISES and pour_rien[-1] > depuis:
+            repris[media][item] = len(pour_rien)
+    return [f"repris en boucle : {arr.titre(media, items)} : remplacé {max(items.values())} fois en "
+            f"{_REPRISES_FENETRE // _JOUR} jours, sans gain" for media, items in repris.items()]
 
 
 def _attendus(arr: str, records: list[dict[str, Any]]) -> set[int]:
