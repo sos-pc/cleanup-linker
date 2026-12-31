@@ -29,6 +29,7 @@ Trois principes valent partout :
 | Corbeille après une suppression dans Jellyfin, déléguée à Sonarr/Radarr si l'option est active | Webhook Jellyfin | Oui |
 | Assistant d'import (règles 1, 2, 4, 5, 6, 7) | Event « Manual Interaction Required », « On Grab » pour la règle 4, passage de renfort toutes les heures | Oui |
 | État du flux (`/etat`), en lecture seule | Toutes les 30 min, ou « recalculer » sur la page | Oui |
+| Alertes dans les logs, en lecture seule | Une fois par jour, après 6 h | Oui |
 | Balayage des orphelins (`/cleanup`) | À la main | Non |
 | Restauration, bootstrap, sync forcée | À la main | Non |
 
@@ -51,7 +52,7 @@ Trois principes valent partout :
 
 ### Image et fichiers
 
-GitHub Actions construit l'image `ghcr.io/sos-pc/cleanup-linker:latest` à chaque push sur `main`. Elle porte le commit dans le label `org.opencontainers.image.revision`. Le conteneur exécute `app.py` sous gunicorn, avec 2 workers et un délai de 120 s par requête. Le module `etat.py`, en lecture seule, calcule la page `/etat`.
+GitHub Actions construit l'image `ghcr.io/sos-pc/cleanup-linker:latest` à chaque push sur `main`. Elle porte le commit dans le label `org.opencontainers.image.revision`. Le conteneur exécute `app.py` sous gunicorn, avec 2 workers et un délai de 120 s par requête. Le module `etat.py`, en lecture seule, calcule la page `/etat`. `alertes.py`, en lecture seule aussi, fait le contrôle quotidien, et `logs.py` écrit les logs.
 
 Le dossier monté sur `/config` contient :
 
@@ -61,6 +62,8 @@ config/cleanup-linker/
 ├── db.sqlite.assist.lock   ← verrou : un seul passage de l'assistant à la fois
 ├── db.sqlite.etat.json     ← dernier instantané de l'état du flux
 ├── db.sqlite.etat.lock     ← verrou : un seul calcul de l'état à la fois
+├── db.sqlite.alertes.json  ← date du dernier contrôle quotidien
+├── logs/                   ← un fichier de logs par jour, comme 2026-12-31.log
 └── backups/                ← une copie de la base avant chaque sync
 ```
 
@@ -148,6 +151,7 @@ Les variables de simulation de l'assistant (`IMPORT_ASSIST_*_DRY_RUN`) ne font a
 | `SYNC_MAX_DROP_PERCENT` | `50` | Garde-fou de la sync : au-delà de cette perte, en lignes de l'index ou en chemins `/data/Media`, la sync est refusée et l'index gardé tel quel. `0` le désactive |
 | `BACKUP_DIR` | `/config/backups` | Dossier des sauvegardes de la base |
 | `BACKUP_RETENTION` | `5` | Nombre de sauvegardes gardées |
+| `LOG_RETENTION_DAYS` | `365` | Jours de logs gardés dans `logs/`, à côté de la base : un fichier par jour, environ 50 Ko chacun. `0` les garde tous |
 | `CLEANUP_GRACE_HOURS` | `24` | Délai avant qu'un torrent terminé, ou un fichier dont les liens ont changé, puisse être vu comme orphelin par `/cleanup`, ou comme inutile par le filet de la règle 7. `0` désactive ce délai |
 | `CORBEILLE_GLOBALE` | `simulation` | Corbeille globale, voir plus bas. `off` : ancien geste seul. `simulation` : ancien geste, plus le journal de ce que ferait le nouveau, aux suppressions, aux upgrades et à `/cleanup`. `active` : le nouveau geste remplace l'ancien, `/cleanup` compris. Une valeur inconnue vaut `simulation` |
 | `VIDEO_EXTENSIONS` | `.mkv,.mp4,.avi,.ts,.m2ts,.mov,.wmv,.flv,.iso,.m4v` | Extensions indexées, séparées par des virgules. Le point initial et la casse sont facultatifs. Un fichier d'une autre extension est invisible pour tout le service |
@@ -1193,6 +1197,45 @@ Limites :
 - les saisons d'une demande Seerr sont numérotées comme sur TMDB, et celles de Sonarr comme sur TVDB. Pour un anime où les deux diffèrent, l'état peut porter sur la mauvaise saison ;
 - une demande « non suivie » ou « fiche retirée » est presque toujours une suppression voulue, mais la page ne le prouve pas.
 
+## Les logs et les alertes
+
+`docker logs` repart de zéro à chaque déploiement. Le service écrit donc aussi ses logs dans le dossier `logs/`, à côté de la base : un fichier par jour, nommé par sa date, gardé `LOG_RETENTION_DAYS` jours. Les dates sont à l'heure du conteneur, UTC par défaut.
+
+**Une alerte est une ligne qui commence par `ALERTE`** :
+
+```
+ALERTE 2026-12-31 06:12:04,512 indexeur en panne : 1337x : aucune réponse depuis le 2026-12-22
+2026-12-31 06:12:04,513 INFO Contrôle quotidien : 1 alerte(s), en 17 s
+```
+
+```bash
+# Toutes les alertes, de la plus ancienne à la plus récente
+grep -h ^ALERTE config/cleanup-linker/logs/*.log
+
+# Les mêmes regroupées, avec le nombre de fois où chacune a été dite
+grep -h ^ALERTE config/cleanup-linker/logs/*.log | cut -d' ' -f4- | sort | uniq -c | sort -rn
+```
+
+Elles viennent d'un contrôle quotidien, au premier quart d'heure passé 6 h, dans le maître gunicorn comme la sync. Il lit, et ne change rien : l'alerte dit quoi regarder, la réparation reste à faire à la main. Aucun message n'est envoyé.
+
+| Alerte | Ce qui la déclenche | Redite |
+|---|---|---|
+| `français en corbeille` | Un torrent fini de la corbeille a été pris pour du français, et le fichier en place n'a pas de VF : à remettre avant de vider la corbeille | chaque jour |
+| `VF remplacée` | Un upgrade a remplacé une VF par un fichier sans VF | non |
+| `langue promise absente` | La prise annonçait une VF ou une VOSTFR, et les pistes du fichier importé disent le contraire | non |
+| `repris en boucle` | Le même film ou épisode a été importé de trois téléchargements en 14 jours | à chaque nouvel import |
+| `téléchargement en retard` | Un film ou un épisode attendu, pris depuis plus de 24 h : plus rien reçu depuis un jour, ou plus de deux jours encore à ce rythme, et aucune autre version qui avance | chaque jour, pendant 14 jours |
+| `import coincé` | Un téléchargement fini depuis plus de 3 h, toujours pas importé | chaque jour |
+| `indexeur en panne` | Un indexeur activé dans Prowlarr, sans aucune réussite depuis plus de 24 h | chaque jour |
+| `absent de Jellyfin` | Une vidéo de la bibliothèque, en place depuis plus d'un jour, que Jellyfin ne connaît sous aucun de ses noms | chaque jour |
+| `disque` | Moins de 1,5 To libres sur `/data/Media`, ou une grappe ZFS qui n'est pas `ONLINE` | chaque jour |
+| `contrôle impossible` | Un service n'a pas répondu : ce contrôle n'a pas eu lieu. Les imports non vus le seront au contrôle suivant | à chaque échec |
+
+- **La langue se juge sur les pistes** lues par Sonarr et Radarr, jamais sur un nom. Des pistes sans étiquette de langue ne prouvent rien, et ne donnent pas d'alerte. Seule exception, la corbeille : si l'*arr ne reconnaît pas les vidéos d'une VF annoncée, rien ne la dément, et l'alerte dit « en annonçait une ».
+- **La ligne « Contrôle quotidien » est écrite chaque jour**, même sans alerte : un jour sans elle est un jour sans contrôle.
+- **Au-delà de dix cas** d'une même sorte, les autres sont comptés au lieu d'être écrits.
+- **Ce qu'il ne voit pas :** l'état SMART des disques et les sauvegardes du NAS, invisibles depuis le conteneur. Les demandes introuvables, ou mortes depuis longtemps, sont sur la page `/etat`.
+
 ## Exploitation
 
 ```bash
@@ -1214,7 +1257,7 @@ curl -XPOST 'http://192.168.1.111:5001/assist?token=VOTRE_TOKEN&dry_run=true'
 # Derniers verdicts de l'assistant, d'une seule règle
 curl -s 'http://192.168.1.111:5001/assist/history?token=VOTRE_TOKEN&rule=6&limit=20' | python3 -m json.tool
 
-# Suivre les logs
+# Suivre les logs (ceux des jours passés sont dans logs/, voir « Les logs et les alertes »)
 docker logs cleanup-linker -f
 ```
 
@@ -1227,7 +1270,7 @@ docker exec -e IMPORT_ASSIST_NOM_DRY_RUN=false cleanup-linker \
   python -c "import app; app.run_import_assist(source='passage manuel')"
 ```
 
-**Les tests.** Le dossier `tests/` vérifie l'identité confirmée (règle 2), la release piégée (règle 7) et les mort-nés (règle 6), avec des noms de releases réels. Il vérifie aussi la porte Jellyfin, avec de vrais fichiers et de vrais hardlinks dans un dossier jetable : doublon retiré (le cas Westworld), copie gérée des deux côtés, film de la bibliothèque « Films », déplacement connu ou non de l'index. Et la sync, de la même façon : montage `/data/Media` perdu, qBittorrent vide, doublons sans torrent, reprise après un échec, garde-fou de `/cleanup`. Et la corbeille, avec un faux qBittorrent qui répond comme la version 5.2 : dossiers jumeaux, torrent de corbeille déjà présent, repris même quand il ne liste qu'un fichier, refus de qBittorrent, place prise dans la corbeille, erreur au milieu du geste. Et `/restore` : torrent de corbeille, vrai torrent sans catégorie d'origine, vrai torrent avec catégorie. Et les saisons trouées, sur le cas StuGo : trous comptés, délais, simulation, garde-fou des anthologies, client de la série. Et le cas Pokémon : version Netflix laissée telle quelle faute d'identité confirmée, pack importé en partie gardé dans la file, titres admis par la règle 4 (Monster et Pokémon Horizons toujours écartés), requêtes de pack, saison tenue par un magnet mort, demandes par saison. Et la règle 6 : une course seulement pour un film ou un épisode surveillé et sans fichier, une course close quand plus rien ne l'attend, et la version en plus d'une course morte qui ne tient pas ses épisodes (Mushi-Shi). Et la preuve qu'un téléchargement est inutile : les retraits de novembre et décembre 2026 rejoués (L'autre monde gardé et renommé, une fausse VF écartée), les jugements d'une release qui divergent, le français que l'*arr n'a pas pu lire, une VF remplacée par une VO. Et le contrôle des prises : l'intégrale de Pokémon prise pour un épisode, une saison réduite aux épisodes utiles, une collection où Radarr importerait un autre film, Ray.2004 pris pour Ray Gunn, magnet sans métadonnées, passage horaire. Et sa langue réelle : les épisodes d'Orb et le Remux de Cure, déjà sous-titrés en français, une VF cachée dans les pistes, le profil 4K, une prise choisie à la main, un historique introuvable, la simulation. Et l'état du flux : états des demandes et des téléchargements, instantané complet contre de faux services, service en panne, journal jour par jour, page et route. Et la lecture propre, sur les demandes du 2 décembre 2026 : Sword for Truth renommé, numéros lus dans les noms de vidéos, les deux Rurouni Kenshin départagés par le titre de l'épisode, Ninja Resurrection pris sous un nom refait, Blood Reign comblé depuis le disque, pack de deux saisons, import d'après la lecture gardée, simulation de chacun. Les tests de bout en bout passent par le vrai code, avec de faux Sonarr, Radarr et qBittorrent : aucun appel réseau, une base SQLite jetable. GitHub les lance avant de construire chaque image. Ils se lancent sous Linux, comme sur GitHub : sous Windows, passer par WSL.
+**Les tests.** Le dossier `tests/` vérifie l'identité confirmée (règle 2), la release piégée (règle 7) et les mort-nés (règle 6), avec des noms de releases réels. Il vérifie aussi la porte Jellyfin, avec de vrais fichiers et de vrais hardlinks dans un dossier jetable : doublon retiré (le cas Westworld), copie gérée des deux côtés, film de la bibliothèque « Films », déplacement connu ou non de l'index. Et la sync, de la même façon : montage `/data/Media` perdu, qBittorrent vide, doublons sans torrent, reprise après un échec, garde-fou de `/cleanup`. Et la corbeille, avec un faux qBittorrent qui répond comme la version 5.2 : dossiers jumeaux, torrent de corbeille déjà présent, repris même quand il ne liste qu'un fichier, refus de qBittorrent, place prise dans la corbeille, erreur au milieu du geste. Et `/restore` : torrent de corbeille, vrai torrent sans catégorie d'origine, vrai torrent avec catégorie. Et les saisons trouées, sur le cas StuGo : trous comptés, délais, simulation, garde-fou des anthologies, client de la série. Et le cas Pokémon : version Netflix laissée telle quelle faute d'identité confirmée, pack importé en partie gardé dans la file, titres admis par la règle 4 (Monster et Pokémon Horizons toujours écartés), requêtes de pack, saison tenue par un magnet mort, demandes par saison. Et la règle 6 : une course seulement pour un film ou un épisode surveillé et sans fichier, une course close quand plus rien ne l'attend, et la version en plus d'une course morte qui ne tient pas ses épisodes (Mushi-Shi). Et la preuve qu'un téléchargement est inutile : les retraits de novembre et décembre 2026 rejoués (L'autre monde gardé et renommé, une fausse VF écartée), les jugements d'une release qui divergent, le français que l'*arr n'a pas pu lire, une VF remplacée par une VO. Et le contrôle des prises : l'intégrale de Pokémon prise pour un épisode, une saison réduite aux épisodes utiles, une collection où Radarr importerait un autre film, Ray.2004 pris pour Ray Gunn, magnet sans métadonnées, passage horaire. Et sa langue réelle : les épisodes d'Orb et le Remux de Cure, déjà sous-titrés en français, une VF cachée dans les pistes, le profil 4K, une prise choisie à la main, un historique introuvable, la simulation. Et l'état du flux : états des demandes et des téléchargements, instantané complet contre de faux services, service en panne, journal jour par jour, page et route. Et les alertes : les cas de novembre et décembre 2026 qui auraient dû prévenir (L'autre monde, Monster, Batman, Grey's Anatomy, Vera, Yona, les indexeurs), et ceux qui ne doivent rien dire (Beerus, Solo Leveling, Clayface, Megalobox). Et les logs : un fichier par jour écrit par trois processus à la fois, la rétention, le démarrage du service. Et la lecture propre, sur les demandes du 2 décembre 2026 : Sword for Truth renommé, numéros lus dans les noms de vidéos, les deux Rurouni Kenshin départagés par le titre de l'épisode, Ninja Resurrection pris sous un nom refait, Blood Reign comblé depuis le disque, pack de deux saisons, import d'après la lecture gardée, simulation de chacun. Les tests de bout en bout passent par le vrai code, avec de faux Sonarr, Radarr et qBittorrent : aucun appel réseau, une base SQLite jetable. GitHub les lance avant de construire chaque image. Ils se lancent sous Linux, comme sur GitHub : sous Windows, passer par WSL.
 
 ```bash
 pip install -r requirements.txt pytest

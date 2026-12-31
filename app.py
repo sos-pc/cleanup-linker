@@ -38,8 +38,10 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from flask import Flask, jsonify, request
 
+import logs
+
 app = Flask(__name__)
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logs.console()
 log = logging.getLogger(__name__)
 
 # ── Config ───────────────────────────────────────────────────────────────────
@@ -71,6 +73,9 @@ SYNC_INTERVAL = int(os.getenv("SYNC_INTERVAL_HOURS", "12")) * 3600
 # avec le statut « success ». 0 le désactive. POST /sync?force=true passe outre, une fois.
 SYNC_MAX_DROP_PERCENT = float(os.getenv("SYNC_MAX_DROP_PERCENT", "50"))
 BACKUP_RETENTION = int(os.getenv("BACKUP_RETENTION", "5"))
+# Jours de logs gardés à côté de la base, un fichier par jour (logs.py) : environ 50 Ko
+# par jour. 0 les garde tous.
+LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "365"))
 
 # Délai de grâce du /cleanup. Un torrent tout juste terminé est déjà marqué
 # arr_managed par le webhook de grab (« On Grab » : Sonarr, et Radarr depuis le 21
@@ -10568,14 +10573,17 @@ def stats():
 
 def create_app() -> Flask:
     """Factory pour gunicorn : `gunicorn 'app:create_app()'`."""
+    logs.par_jour(os.path.join(os.path.dirname(DB_PATH), "logs"), LOG_RETENTION_DAYS)
     init_db()
     log.info("Corbeille globale : %s", {"off": "désactivée", "simulation": "en simulation",
                                        "active": "ACTIVE"}[CORBEILLE_GLOBALE])
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=import_assist_loop, daemon=True).start()
-    import etat  # importé ici : etat importe app
+    import alertes  # importés ici : tous deux importent app
+    import etat
 
     threading.Thread(target=etat.boucle, daemon=True).start()
+    threading.Thread(target=alertes.boucle, daemon=True).start()
     return app
 
 
