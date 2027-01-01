@@ -44,7 +44,7 @@ SANS_SUITE = ("non suivie", "fiche retirée")
 ABOUTIE = "disponible"
 
 # Décisions de l'assistant qui font aboutir une demande.
-_AIDES = ("rename", "accord-fix", "pack-replace", "pack-fill", "pack-reimport", "dead-won", "import-titles")
+_AIDES = ("rename", "accord-fix", "pack-replace", "pack-fill", "pack-reimport", "dead-won")
 
 
 def _ts(valeur: str | None) -> float | None:

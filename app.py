@@ -30,7 +30,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, NamedTuple
+from typing import Any, Iterable, Iterator, NamedTuple
 from urllib.parse import quote
 
 import requests
@@ -38,8 +38,10 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from flask import Flask, jsonify, request
 
+import logs
+
 app = Flask(__name__)
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logs.console()
 log = logging.getLogger(__name__)
 
 # ── Config ───────────────────────────────────────────────────────────────────
@@ -71,6 +73,9 @@ SYNC_INTERVAL = int(os.getenv("SYNC_INTERVAL_HOURS", "12")) * 3600
 # avec le statut « success ». 0 le désactive. POST /sync?force=true passe outre, une fois.
 SYNC_MAX_DROP_PERCENT = float(os.getenv("SYNC_MAX_DROP_PERCENT", "50"))
 BACKUP_RETENTION = int(os.getenv("BACKUP_RETENTION", "5"))
+# Jours de logs gardés à côté de la base, un fichier par jour (logs.py) : environ 50 Ko
+# par jour. 0 les garde tous.
+LOG_RETENTION_DAYS = int(os.getenv("LOG_RETENTION_DAYS", "365"))
 
 # Délai de grâce du /cleanup. Un torrent tout juste terminé est déjà marqué
 # arr_managed par le webhook de grab (« On Grab » : Sonarr, et Radarr depuis le 21
@@ -110,11 +115,6 @@ IMPORT_ASSIST_NOM_DRY_RUN = os.getenv("IMPORT_ASSIST_NOM_DRY_RUN", "true").strip
 # absente), l'assistant confirme l'identité sans l'identifiant de l'indexeur, puis
 # donne au torrent un nom que l'*arr relit comme ce média. Simulation propre.
 IMPORT_ASSIST_IDENTITE_DRY_RUN = os.getenv("IMPORT_ASSIST_IDENTITE_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
-# Règle 2, import par titre d'épisode (Sonarr) : une release que l'*arr ne relie que
-# par la prise, dont les vidéos portent les titres exacts d'épisodes de la série.
-# Ces titres prouvent l'identité, et rangent chaque vidéo à sa place quand la
-# release numérote autrement que TVDB. Sa propre simulation.
-IMPORT_ASSIST_TITRES_DRY_RUN = os.getenv("IMPORT_ASSIST_TITRES_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
 # Règle 2, téléchargement illisible : l'*arr ne lit ni le nom de la vidéo, ni celui de
 # son dossier, ni celui du torrent (« Unable to parse file »), alors que le titre de la
 # release désigne le média. Le torrent prend ce titre, comme pour un blocage « matched
@@ -150,21 +150,6 @@ IMPORT_ASSIST_TROUS_DRY_RUN = os.getenv("IMPORT_ASSIST_TROUS_DRY_RUN", "true").s
 # suit aussi celle des saisons trouées.
 IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN = os.getenv("IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN", "true").strip().lower() not in (
     "0", "false", "no")
-# Saisons trouées, examen à la fin de la recherche de Sonarr : une série tout juste demandée
-# est examinée dès que Sonarr a fini de chercher pour elle, et non deux heures après. Toutes
-# les 5 minutes, un regard aux dernières demandes de Seerr et aux commandes de Sonarr. Le
-# français seulement : la VO de dernier recours attend le passage de renfort. Sa propre
-# simulation, qui suit aussi celle des saisons trouées.
-IMPORT_ASSIST_VEILLE_DRY_RUN = os.getenv("IMPORT_ASSIST_VEILLE_DRY_RUN", "true").strip().lower() not in (
-    "0", "false", "no")
-# Saisons trouées, VO de dernier recours : quand le score minimum du profil exige du
-# français (Opti à 10 000 points), Sonarr ne prend plus de VO. Un trou qu'aucun pack au
-# minimum n'apporte, diffusé depuis plus de 3 jours, est alors comblé par un pack sous ce
-# minimum, à défaut par la release à l'unité que Sonarr classe en tête dans sa recherche
-# interactive : seul son refus « score sous le minimum » est levé. Une telle release morte
-# court contre d'autres VO (règle 6). Sa propre simulation, qui suit aussi celle des
-# saisons trouées.
-IMPORT_ASSIST_VO_DRY_RUN = os.getenv("IMPORT_ASSIST_VO_DRY_RUN", "true").strip().lower() not in ("0", "false", "no")
 # Règle 4, requêtes : un titre à tiret est aussi cherché sans lui (« Mushi-Shi » → « Mushishi
 # S02 », le nom des releases). Sa propre simulation : ce que cette requête aurait trouvé de
 # plus pour une saison trouée est journalisé à part.
@@ -3211,16 +3196,14 @@ def _assist_modes() -> str:
     """
     Ce que fait chaque règle avec la configuration actuelle : agir, simuler, ou
     rien. Un réglage secondaire ne vaut que si sa règle agit : la simulation de la
-    règle s'étend à lui (mort-nés, identité confirmée, import par titre).
+    règle s'étend à lui (mort-nés, identité confirmée).
     """
     def mode(simulation: bool) -> str:
         return "en simulation" if simulation else "ACTIVE"
     sonarr = bool(SONARR_URL and SONARR_API_KEY)
     trous_dry = IMPORT_ASSIST_PACK_DRY_RUN or IMPORT_ASSIST_TROUS_DRY_RUN
     trous = (f"{mode(trous_dry)} (séries demandées il y a plus de {_ACCORD_WINDOW_DAYS} jours "
-             f"{mode(trous_dry or IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN)}, examen à la fin de la recherche de Sonarr "
-             f"{mode(trous_dry or IMPORT_ASSIST_VEILLE_DRY_RUN)}, VO de dernier recours "
-             f"{mode(trous_dry or IMPORT_ASSIST_VO_DRY_RUN)})" if SEERR_URL and SEERR_API_KEY
+             f"{mode(trous_dry or IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN)})" if SEERR_URL and SEERR_API_KEY
              else "inactives (pas de Seerr)")
     lecture = mode(IMPORT_ASSIST_PACK_DRY_RUN or IMPORT_ASSIST_LECTURE_DRY_RUN)
     sans_tiret = mode(IMPORT_ASSIST_PACK_DRY_RUN or IMPORT_ASSIST_SANS_TIRET_DRY_RUN)
@@ -3230,8 +3213,7 @@ def _assist_modes() -> str:
           else "signale seulement (pas de Prowlarr)" if sonarr else "inactive (pas de Sonarr)")
     r5 = mode(IMPORT_ASSIST_ACCORD_DRY_RUN) if sonarr and SEERR_URL and SEERR_API_KEY else "inactive (Seerr ou Sonarr non configuré)"
     return (f"{_regle(1)} {mode(IMPORT_ASSIST_DRY_RUN)}, {_regle(2)} {mode(IMPORT_ASSIST_NOM_DRY_RUN)} "
-            f"(identité confirmée {mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_IDENTITE_DRY_RUN)}, import par titre d'épisode "
-            f"{mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_TITRES_DRY_RUN) if sonarr else 'inactif (pas de Sonarr)'}, "
+            f"(identité confirmée {mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_IDENTITE_DRY_RUN)}, "
             f"téléchargement illisible {mode(IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_ILLISIBLE_DRY_RUN)}), "
             f"{_regle(4)} {r4}, {_regle(5)} {r5}, {_regle(6)} {mode(IMPORT_ASSIST_MORT_DRY_RUN)} "
             f"(mort-nés après {IMPORT_ASSIST_MORT_JAMAIS_HEURES:g} h {mode(IMPORT_ASSIST_MORT_DRY_RUN or IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN)}), "
@@ -3684,10 +3666,7 @@ def _assist_download(
             # vidéos d'un pack de Sonarr ; il suffit pour un film, ou une vidéo seule.
             if _unparsable(records) and (arr == "radarr" or len(videos) == 1):
                 return _misnamed(arr, url, cle, dl, records, t, media_id, ctx, verdict, ecarte, illisible=True)
-        # Règle 2, import par titre d'épisode : ses vidéos utiles sont importées, les autres
-        # n'apportent rien. Il quitte alors la file comme un import complet, et seede.
-        if not _titles_done(arr, url, cle, dl, records, t, media_id, ctx, lies):
-            return ecarte(f"{lies}/{len(videos)} vidéo(s) dans la bibliothèque")
+        return ecarte(f"{lies}/{len(videos)} vidéo(s) dans la bibliothèque")
 
     obstacle = _seed_obstacle(categorie, t, ctx)
     if obstacle:
@@ -3748,9 +3727,7 @@ def _assist_download(
             log.error("  ⚠ [%s] [%s] %s : %s", _regle(4), arr, titre, note)
 
     recherche = manquants if len(manquants) <= _ASSIST_MAX_SEARCH and not remplace else []
-    resume = (f"{lies}/{len(videos)} vidéo(s) déjà dans la bibliothèque"
-              + (", les autres n'apportent rien (import par titre d'épisode)" if lies < len(videos) else "")
-              + f" → {categorie}")
+    resume = f"{lies}/{len(videos)} vidéo(s) déjà dans la bibliothèque → {categorie}"
     if remplace and pack.get("vo"):
         resume += (f", règle 4 : les {len(manquants)} épisode(s) manquant(s) pris en VO dans {pack['title']}, "
                    "seuls leurs fichiers téléchargés")
@@ -3810,8 +3787,7 @@ def import_assist_loop() -> None:
     Passage de renfort de l'assistant d'import, pour les events manqués : service
     arrêté, webhook non coché, *arr redémarré. Un seul par process (cf. sync_loop).
     Le premier passage, deux minutes après le démarrage, rattrape les blocages
-    survenus pendant un arrêt. Entre deux passages, toutes les _VEILLE_INTERVALLE
-    secondes, l'examen à la fin de la recherche de Sonarr (run_veille).
+    survenus pendant un arrêt.
     """
     if IMPORT_ASSIST_INTERVAL <= 0 or not _assist_arrs() or _assist_started.is_set():
         return
@@ -3826,15 +3802,7 @@ def import_assist_loop() -> None:
             run_import_assist(source="passage de renfort")
         except Exception as e:
             log.error("Erreur assistant d'import : %s", e)
-        prochain = time.time() + IMPORT_ASSIST_INTERVAL
-        while (reste := prochain - time.time()) > 0:
-            time.sleep(min(_VEILLE_INTERVALLE, reste))
-            if prochain - time.time() <= 0:
-                break
-            try:
-                run_veille()
-            except Exception as e:
-                log.error("Erreur de l'examen à la fin de la recherche de Sonarr : %s", e)
+        time.sleep(IMPORT_ASSIST_INTERVAL)
 
 
 # ── Assistant d'import, règle 2 : torrent mal nommé ─────────────────────────
@@ -4246,17 +4214,12 @@ def _id_confirmee(
     return raison
 
 
-# ── Assistant d'import, règle 2 : import par titre d'épisode ────────────────
+# ── Assistant d'import : les titres d'épisodes dans les noms de vidéos ───────
 #
-# Sonarr range une vidéo d'après le numéro de son nom. Une release qui numérote
-# autrement que TVDB est donc mal rangée : la version Netflix de Pokémon a retiré
-# trois épisodes interdits (S01E18, E35, E38), et décale de 1 à 3 tous les
-# suivants. « Tentacool and Tentacruel », 18e chez Netflix, finirait sous « Beauty
-# and the Beach ». Quand Sonarr ne relie la release que par la prise, mais que ses
-# vidéos portent les titres exacts d'épisodes, le titre fait foi : il prouve
-# l'identité, et range chaque vidéo à sa place.
+# Le titre exact d'un épisode, après « SxxEyy », dit de quelle série est une vidéo : la
+# lecture propre (règle 4) et le détrompeur s'en servent.
 
-# Part minimale des vidéos reconnues par leur titre : en dessous, rien n'est importé.
+# Part minimale des vidéos reconnues par leur titre : en dessous, les titres ne prouvent rien.
 _TITRES_PART_MIN = 0.8
 # Un titre d'épisode plus court (lettres et chiffres) ne prouve rien.
 _TITRES_LONGUEUR_MIN = 6
@@ -4268,174 +4231,6 @@ _TITRES_TETE_RE = re.compile(r"^(?:final|proper|repack|internal)+")
 def _titre_cle(texte: str) -> str:
     """Titre comparable : sans casse, accents ni ponctuation, « & » lu « and »."""
     return _episode_title_key((texte or "").replace("&", " and "))
-
-
-def _episode_by_title(nom: str, par_cle: dict[str, list[dict[str, Any]]]) -> dict[str, Any] | None:
-    """
-    L'épisode dont le titre ouvre ce qui suit SxxEyy dans le nom de la vidéo : le plus
-    long des titres qui conviennent, s'il désigne un seul épisode (à défaut, un seul de
-    la saison du nom). None sans titre reconnu : pour une vidéo de plusieurs épisodes
-    (« S01E21-E22 »), le second numéro empêche déjà de lire un titre.
-    """
-    base = os.path.splitext(os.path.basename(nom))[0]
-    m = _TITRES_EPISODE_RE.search(base)
-    if not m:
-        return None
-    reste = _titre_cle(base[m.end():])
-    essais = {reste, _TITRES_TETE_RE.sub("", reste)}
-    titre = max((k for k in par_cle if len(k) >= _TITRES_LONGUEUR_MIN and any(e.startswith(k) for e in essais)),
-                key=len, default="")
-    episodes = par_cle.get(titre) or []
-    if len(episodes) > 1:
-        episodes = [e for e in episodes if e.get("seasonNumber") == int(m.group(1))]
-    return episodes[0] if len(episodes) == 1 else None
-
-
-def _titles_plan(
-    url: str, cle: str, dl: str, records: list[dict[str, Any]], t: dict[str, Any], media_id: int,
-    ctx: dict[str, Any],
-) -> dict[str, Any] | None:
-    """
-    Ce que l'import par titre ferait de ce téléchargement, vidéo par vidéo. None si
-    les titres ne suffisent pas : moins de _TITRES_PART_MIN des vidéos reconnues, ou
-    deux vidéos pour un même épisode. Sinon, parmi les reconnues (épisodes de la prise,
-    hors saison écartée par la règle 5) :
-    - `vides` : l'épisode n'a pas de fichier ;
-    - `mieux` : la vidéo est d'une qualité de rang supérieur dans le profil (480p →
-      1080p) : elle remplace le fichier en place, comme un upgrade ;
-    - `deja` : le fichier en place est d'une qualité au moins égale ;
-    - `doute` : Sonarr ne permet pas de comparer (qualité inconnue du profil, pas de
-      proposition d'import) : le fichier en place reste, et rien n'est jeté.
-    La qualité d'une vidéo est celle que Sonarr lui donne à l'import (proposition
-    d'import manuel). Le score de formats ne départage pas : celui d'un fichier en
-    place dépend de son nom. Les fichiers YLAMARCH de Pokémon, en français mais
-    renommés sans « VFF », comptent 0, et la version Netflix MULTi 85 : comparer les
-    scores remplacerait 50 bons fichiers français.
-    """
-    videos = _torrent_videos(t) or []
-    if not videos:
-        return None
-    episodes = _arr_request("GET", url, cle, "episode", params={"seriesId": media_id}) or []
-    par_cle: dict[str, list[dict[str, Any]]] = {}
-    for e in episodes:
-        k = _titre_cle(e.get("title") or "")
-        if len(k) >= _TITRES_LONGUEUR_MIN:
-            par_cle.setdefault(k, []).append(e)
-    attendus = {r["episodeId"] for r in records if r.get("episodeId")}
-    ecartees = (ctx.get("ecartees") or {}).get(media_id) or set()
-    reconnus: dict[str, dict[str, Any]] = {}
-    for v in videos:
-        e = _episode_by_title(v, par_cle)
-        if e is not None and e["id"] in attendus and e.get("seasonNumber") not in ecartees:
-            reconnus[v] = e
-    if len(reconnus) < max(1, -(-len(videos) * _TITRES_PART_MIN // 1)):
-        return None
-    if len({e["id"] for e in reconnus.values()}) < len(reconnus):
-        return None  # deux vidéos pour un même épisode : les titres ne départagent rien
-    propositions = {it.get("path"): it for it in _arr_request(
-        "GET", url, cle, "manualimport", timeout=300,
-        params={"downloadId": dl.upper(), "filterExistingFiles": "false"}) or []}
-    fichiers = {f["id"]: f for f in _arr_request("GET", url, cle, "episodefile", params={"seriesId": media_id}) or []}
-    rang = _quality_rank(url, cle, (_arr_request("GET", url, cle, f"series/{media_id}") or {}).get("qualityProfileId"))
-
-    def niveau(objet: dict[str, Any]) -> int | None:
-        return rang.get(((objet.get("quality") or {}).get("quality") or {}).get("id"))
-
-    plan: dict[str, Any] = {"videos": videos, "reconnus": reconnus, "propositions": propositions,
-                            "vides": {}, "mieux": {}, "deja": {}, "doute": {}}
-    for v, e in reconnus.items():
-        proposition = propositions.get(v) or {}
-        if not proposition.get("quality"):
-            plan["doute"][v] = e  # sans qualité, Sonarr n'importerait pas
-        elif not e.get("hasFile"):
-            plan["vides"][v] = e
-        else:
-            r_video, r_place = niveau(proposition), niveau(fichiers.get(e.get("episodeFileId")) or {})
-            if r_video is None or r_place is None:
-                plan["doute"][v] = e
-            elif r_video > r_place:
-                plan["mieux"][v] = e
-            else:
-                plan["deja"][v] = e
-    return plan
-
-
-def _titles_done(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any]], t: dict[str, Any],
-                 media_id: int, ctx: dict[str, Any], lies: int) -> bool:
-    """
-    Un téléchargement importé en partie par titre d'épisode n'a-t-il plus rien à
-    apporter ? Ses vidéos utiles sont dans la bibliothèque, les autres ne valent pas
-    les fichiers en place. Il peut alors quitter la file comme un import complet.
-    """
-    if arr != "sonarr" or not lies or _assist_last(dl, "import-titles", False) is None:
-        return False
-    plan = _titles_plan(url, cle, dl, records, t, media_id, ctx)
-    return plan is not None and not plan["vides"] and not plan["mieux"]
-
-
-def _import_by_titles(
-    url: str, cle: str, dl: str, records: list[dict[str, Any]], t: dict[str, Any], media_id: int,
-    ctx: dict[str, Any], verdict: dict[str, Any],
-) -> tuple[dict[str, Any], bool] | None:
-    """
-    Règle 2, import par titre d'épisode : chaque vidéo reconnue par son titre est
-    importée (hardlink) sous cet épisode, s'il est vide ou si elle vaut mieux que le
-    fichier en place (_titles_plan). Si toutes ses vidéos sont reconnues et qu'aucune
-    n'apporte rien, le téléchargement est confié à la règle 7. None si les titres ne
-    suffisent pas.
-    """
-    dry = ctx["apercu"] or IMPORT_ASSIST_NOM_DRY_RUN or IMPORT_ASSIST_TITRES_DRY_RUN
-    titre = records[0].get("title") or dl
-    plan = _titles_plan(url, cle, dl, records, t, media_id, ctx)
-    if plan is None:
-        return None
-    videos, reconnus = plan["videos"], plan["reconnus"]
-    a_importer = {**plan["vides"], **plan["mieux"]}
-    if not a_importer:
-        if len(reconnus) < len(videos) or plan["doute"]:
-            return None  # une vidéo non reconnue, ou impossible à comparer, apporte peut-être quelque chose
-        siens = {e["id"] for e in reconnus.values()}
-        if not _library_better("sonarr", url, cle, media_id, [r for r in records if r.get("episodeId") in siens], dl,
-                               _jugement_arr(records[0])):
-            return None  # à qualité égale, la release vaut peut-être mieux (une VF) : rien ne prouve le contraire
-        # Tant que l'import par titre simule, la règle 7 qui en découle simule aussi.
-        return _useless("sonarr", url, cle, dl, records, t, dict(ctx, apercu=True) if dry else ctx, verdict,
-                        f"ses {len(videos)} vidéo(s), reconnues au titre exact de leur épisode, n'apportent rien : "
-                        "chaque épisode a déjà un fichier de qualité au moins égale")
-    decales = [(nom[m.start():], e) for v, e in sorted(reconnus.items())
-               for nom in [os.path.splitext(os.path.basename(v))[0]] if (m := _TITRES_EPISODE_RE.search(nom))
-               and (int(m.group(1)), int(m.group(2))) != (e.get("seasonNumber"), e.get("episodeNumber"))]
-    details = (f"{len(reconnus)}/{len(videos)} vidéo(s) reconnue(s) au titre exact de leur épisode, "
-               f"{len(plan['vides'])} importée(s) dans un épisode vide")
-    if plan["mieux"]:
-        _, e = sorted(plan["mieux"].items())[0]
-        details += (f", {len(plan['mieux'])} à la place d'un fichier moins bon "
-                    f"(S{e['seasonNumber']:02d}E{e['episodeNumber']:02d} « {e.get('title')} »)")
-    if plan["deja"]:
-        details += f", {len(plan['deja'])} laissée(s) : le fichier en place est de qualité au moins égale"
-    if plan["doute"]:
-        details += f", {len(plan['doute'])} laissée(s) faute de pouvoir les comparer au fichier en place"
-    if decales:
-        nom, e = decales[0]
-        details += (f" ; {len(decales)} rangée(s) sous un autre numéro que celui de leur nom "
-                    f"(« {nom[:50]} » → S{e['seasonNumber']:02d}E{e['episodeNumber']:02d} « {e.get('title')} »)")
-    if len(reconnus) < len(videos):
-        details += f" ; {len(videos) - len(reconnus)} sans épisode reconnu parmi ceux de la prise, à importer à la main"
-    verdict.update(decision="import-titles", reason=details, files=len(a_importer))
-    if _assist_seen(dl, "import-titles", dry):
-        return verdict, False
-    if not dry:
-        entrees = [{"path": v, "seriesId": media_id, "episodeIds": [e["id"]], "quality": p["quality"],
-                    "languages": p.get("languages") or [], "releaseGroup": p.get("releaseGroup") or "",
-                    "indexerFlags": p.get("indexerFlags") or 0, "releaseType": "singleEpisode",
-                    "downloadId": dl.upper()}
-                   for v, e in sorted(a_importer.items()) for p in [plan["propositions"][v]]]
-        # « copy » : hardlink depuis le torrent, qui continue de seeder. Un fichier en place
-        # moins bon est remplacé, comme lors d'un upgrade.
-        _arr_request("POST", url, cle, "command", json={"name": "ManualImport", "importMode": "copy", "files": entrees})
-    _assist_record(dl, "sonarr", titre, "import-titles", details, dry, 2)
-    _assist_log(2, "✓", "sonarr", titre, details, dry)
-    return verdict, True
 
 
 def _misnamed(
@@ -4519,9 +4314,7 @@ def _misnamed(
     if not cible_nom:
         confirme = _id_confirmee(arr, url, cle, media_id, records, t, release, ctx)
         if isinstance(confirme, str):
-            # Sans titre de la série dans le nom, les titres des épisodes peuvent suffire.
-            par_titres = _import_by_titles(url, cle, dl, records, t, media_id, ctx, verdict) if arr == "sonarr" else None
-            return par_titres or ecarte(confirme, 2, dry)
+            return ecarte(confirme, 2, dry)
         cible_nom, preuve, p = confirme
         dry = dry or IMPORT_ASSIST_IDENTITE_DRY_RUN
         # Tant que l'identité confirmée est en simulation, rien de ce qui en découle n'agit.
@@ -4640,13 +4433,6 @@ def _rejected_as_no_upgrade(records: list[dict[str, Any]]) -> int:
     if refus and all(any(_INUTILE_REJET.search(x) for x in m) for m in refus):
         return len(refus)
     return 0
-
-
-def _quality_rank(url: str, cle: str, profil: int | None) -> dict[int, int]:
-    """Rang de chaque qualité du profil, de la plus basse à la plus haute ; les qualités d'un groupe partagent son rang."""
-    items = ((_arr_request("GET", url, cle, f"qualityprofile/{profil}") or {}).get("items") or []) if profil else []
-    return {q["quality"]["id"]: i for i, item in enumerate(items) for q in [item, *(item.get("items") or [])]
-            if q.get("quality")}
 
 
 def _upgrade_rules(url: str, cle: str, profil: int | None) -> dict[str, Any]:
@@ -5098,30 +4884,6 @@ _TROUS_ATTENTE_DIFFUSION = 24 * 3600
 _TROUS_REPRISE = 3 * 86400
 # Saisons cherchées au plus par passage : chaque recherche interroge tous les indexeurs.
 _TROUS_MAX_PAR_PASSAGE = 2
-# VO de dernier recours : une release sous le score minimum du profil, qui en exige du
-# français. Elle ne comble qu'un épisode diffusé depuis ce délai : la VOSTFR d'une
-# nouveauté arrive souvent dans les jours qui suivent sa diffusion.
-_TROUS_ATTENTE_VO = 3 * 86400
-# Trous cherchés à l'unité au plus, par saison et par examen : chaque recherche
-# interactive de Sonarr interroge tous les indexeurs.
-_TROUS_VO_MAX = 5
-# Le plancher d'une VO de dernier recours ne dépasse pas ce score. Un minimum positif exige
-# du français (Opti à 10 000 : une VOSTFR au moins). Dans Opti, les formats négatifs qui
-# touchent une VO sont BR-DISK et Extras (-100 000) : les autres exigent le français.
-_VO_PLANCHER = 0
-# Le refus de Sonarr (« … below Series profile minimum … ») et de Radarr (« … below Movie's
-# profile minimum … ») pour un score sous le minimum du profil.
-_REFUS_MINIMUM = "profile minimum"
-# Saisons trouées, examen à la fin de la recherche de Sonarr : un regard toutes les tant de
-# secondes ; la marge laisse ses prises entrer dans la file ; seules les demandes changées
-# dans la fenêtre sont regardées, le passage de renfort prend les autres.
-_VEILLE_INTERVALLE = 300
-_VEILLE_MARGE = 180
-_VEILLE_FENETRE = 3 * 3600
-# Les commandes de Sonarr qui cherchent des releases pour une série, ou qui la préparent :
-# Seerr l'ajoute (RefreshSeries, puis SeriesSearch) ou demande une saison (SeriesSearch).
-_VEILLE_COMMANDES = frozenset({"RefreshSeries", "SeriesSearch", "SeasonSearch", "EpisodeSearch",
-                               "MissingEpisodeSearch", "CutoffUnmetEpisodeSearch"})
 
 
 def schedule_pack_check(data: dict[str, Any]) -> bool:
@@ -6949,7 +6711,6 @@ def _pack_candidate(
     a_couvrir: set[int], ref: dict[str, Any], profil: dict[str, Any], exclus: set[str], *,
     propre: bool = False, toutes: bool = False, ctx: dict[str, Any] | None = None,
     recherches: dict[str, list[dict[str, Any]]] | None = None, sans_tiret: bool | None = None,
-    dernier_recours: bool = False,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """
     Cherche dans Prowlarr un pack de la saison qui apporte tous les épisodes à
@@ -6958,9 +6719,7 @@ def _pack_candidate(
     (le français reste le français), ou le score du partiel s'il est plus bas.
     À défaut, un pack d'une autre langue que Sonarr accepterait encore (score
     minimal du profil) : marqué « vo », il ne sert qu'à combler les trous, et
-    seuls les fichiers de ces épisodes seront téléchargés. Avec `dernier_recours`,
-    aussi un pack sous ce minimum, quand il exige du français : la VO de dernier
-    recours (_pack_choice), marquée « recours ».
+    seuls les fichiers de ces épisodes seront téléchargés.
     Sa qualité est autorisée par le profil, et au moins aussi bonne.
 
     Chaque pack est noté comme Sonarr le noterait à la recherche (_in_context) :
@@ -7014,7 +6773,7 @@ def _pack_candidate(
                 deja = exclus | {t["hash"].lower() for t in qbit_get_torrents(s)}
         cand, motifs = _pack_choice(url, cle, serie, saison, episodes, a_couvrir, ref, profil, resultats, deja, vus,
                                     propre=propre, toutes=toutes, ctx={} if ctx is None else ctx,
-                                    lectures=lectures, titres_seuls=n > 0, dernier_recours=dernier_recours)
+                                    lectures=lectures, titres_seuls=n > 0)
         ecartes += motifs
         if cand is not None:
             return cand, ecartes
@@ -7025,16 +6784,12 @@ def _pack_choice(
     url: str, cle: str, serie: dict[str, Any], saison: int, episodes: list[dict[str, Any]],
     a_couvrir: set[int], ref: dict[str, Any], profil: dict[str, Any], resultats: list[dict[str, Any]],
     deja: set[str], vus: set[tuple[str, Any]], *, propre: bool, toutes: bool, ctx: dict[str, Any],
-    lectures: dict[Any, Any], titres_seuls: bool, dernier_recours: bool = False,
+    lectures: dict[Any, Any], titres_seuls: bool,
 ) -> tuple[dict[str, Any] | None, list[str]]:
     """Le choix de _pack_candidate parmi les résultats d'un lot de requêtes."""
     seuil = min(ref["score"], profil.get("seuil_fr", IMPORT_ASSIST_PACK_MIN_SCORE))
-    # Pour combler des trous, une autre langue suffit, tant que Sonarr l'accepterait. Un
-    # minimum positif exige du français (Opti à 10 000) : la VO en dessous n'est plus qu'un
-    # dernier recours (`dernier_recours`), au plancher de _VO_PLANCHER. Un minimum de 0 ou
-    # moins (testtesttest, Opti et 4K aujourd'hui) n'en a pas : rien ne change.
-    minimum = profil["score_min"]
-    plancher = min(seuil, minimum, *([_VO_PLANCHER] if dernier_recours else []))
+    # Pour combler des trous, une autre langue suffit, tant que Sonarr l'accepterait.
+    plancher = min(seuil, profil["score_min"])
     # Saisons trouées : plusieurs titres admis, faute de pack partiel de référence.
     titres_admis = set(ref.get("series_titles") or ({ref["series_title"]} if ref.get("series_title") else set()))
     if titres_admis and ref.get("connu") is False:
@@ -7153,7 +6908,7 @@ def _pack_choice(
             if couverts == a_couvrir:
                 return {"title": titre, "indexer": r.get("indexer") or "?", "seeders": seeders, "score": score,
                         "hash": meta["hash"], "torrent": contenu, "vo": vo, "par_fichier": par_fichier,
-                        "nom": nom, "inconnue": inconnue, "recours": dernier_recours and score < minimum}, ecartes
+                        "nom": nom, "inconnue": inconnue}, ecartes
             ecartes.append(f"{titre} : {len(couverts)}/{len(a_couvrir)} épisodes")
     return None, ecartes
 
@@ -8603,7 +8358,7 @@ def _holes_pending(serie_id: int, saison: int, torrents: dict[str, dict[str, Any
 
 
 # Verdicts après lesquels une saison n'est réexaminée qu'au bout de _TROUS_REPRISE.
-_TROUS_VERDICTS = ("pack-hole-fill", "pack-hole-none", "pack-hole-skip", "pack-hole-disk", "pack-hole-vo")
+_TROUS_VERDICTS = ("pack-hole-fill", "pack-hole-none", "pack-hole-skip", "pack-hole-disk")
 
 
 def _saisons_pleines(serie: dict[str, Any], saisons: Iterable[int]) -> bool:
@@ -8620,28 +8375,17 @@ def _saisons_pleines(serie: dict[str, Any], saisons: Iterable[int]) -> bool:
     return True
 
 
-def run_season_holes(ctx: dict[str, Any], veille: dict[int, float] | None = None,
-                     ) -> tuple[list[dict[str, Any]], int]:
+def run_season_holes(ctx: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     """
     Règle 4, saisons trouées, sur les séries demandées dans Seerr, les demandes récentes
     d'abord. Une série qu'aucune demande des _ACCORD_WINDOW_DAYS derniers jours ne nomme
     suit aussi la simulation de l'élargissement (IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN) ; les
     autres sont examinées comme avant lui. Suit sa propre simulation et celle de la règle 4,
     sauf aperçu (tout simulé). Retourne (verdicts, journalisés maintenant).
-
-    `veille` : l'examen à la fin de la recherche de Sonarr (run_veille), pour ces seules
-    séries (TVDB → moment de la demande), sans les deux heures d'attente. Toutes leurs
-    saisons surveillées, comme au passage de renfort : la saison demandée dans Seerr
-    (TMDB) n'est pas toujours celle de Sonarr (TVDB), que la règle 5 vient d'accorder. Pas
-    de VO de dernier recours : elle attend le passage de renfort. Suit aussi la simulation
-    de IMPORT_ASSIST_VEILLE_DRY_RUN. Les séries dont une saison attend le passage suivant
-    sont ajoutées à ctx["veille_reste"] (TVDB).
     """
     if not (SONARR_URL and SONARR_API_KEY and SEERR_URL and SEERR_API_KEY and PROWLARR_URL and PROWLARR_API_KEY):
         return [], 0
     dry = ctx["apercu"] or IMPORT_ASSIST_PACK_DRY_RUN or IMPORT_ASSIST_TROUS_DRY_RUN
-    if veille is not None:
-        dry = dry or IMPORT_ASSIST_VEILLE_DRY_RUN
     url, cle = SONARR_URL, SONARR_API_KEY
     maintenant = time.time()
     fenetre = maintenant - _ACCORD_WINDOW_DAYS * 86400
@@ -8651,32 +8395,29 @@ def run_season_holes(ctx: dict[str, Any], veille: dict[int, float] | None = None
     # plus de 30 jours ne compte que pour la série, comme avant l'élargissement : une série
     # demandée de nouveau a toutes ses saisons cherchées de nouveau par Sonarr.
     demandee_le: dict[int, dict[int | None, float]] = {}
-    if veille is None:
-        try:
-            demandes = _seerr_tv_requests(0.0)  # toutes : au-delà de 30 jours, l'élargissement
-        except Exception as e:
-            log.error("  ⚠ [%s] saisons trouées : Seerr injoignable ou réponse inattendue (%s)", _regle(4), e)
-            return [], 0
-        for d in demandes:
-            quand = _iso_epoch(d.get("createdAt"))
-            par_saison = demandee_le.setdefault(d["media"]["tvdbId"], {})
-            nommees = [x.get("seasonNumber") for x in d.get("seasons") or []] if quand >= fenetre else []
-            for s in nommees + [None]:
-                par_saison[s] = max(par_saison.get(s, 0.0), quand)
-    else:
-        demandee_le = {tvdb: {None: moment} for tvdb, moment in veille.items()}
+    try:
+        demandes = _seerr_tv_requests(0.0)  # toutes : au-delà de 30 jours, l'élargissement
+    except Exception as e:
+        log.error("  ⚠ [%s] saisons trouées : Seerr injoignable ou réponse inattendue (%s)", _regle(4), e)
+        return [], 0
+    for d in demandes:
+        quand = _iso_epoch(d.get("createdAt"))
+        par_saison = demandee_le.setdefault(d["media"]["tvdbId"], {})
+        nommees = [x.get("seasonNumber") for x in d.get("seasons") or []] if quand >= fenetre else []
+        for s in nommees + [None]:
+            par_saison[s] = max(par_saison.get(s, 0.0), quand)
     diffuse_avant = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(maintenant - _TROUS_ATTENTE_DIFFUSION))
     verdicts: list[dict[str, Any]] = []
     nouveaux = cherchees = attente = 0
     clients: list[dict[str, Any]] | None = None
     for tvdb, depuis in demandee_le.items():
         # Une série qu'aucune demande des 30 derniers jours ne nomme : l'élargissement.
-        dry_serie = dry or (veille is None and depuis[None] < fenetre and IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN)
+        dry_serie = dry or (depuis[None] < fenetre and IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN)
         try:
             serie = next(iter(_arr_request("GET", url, cle, "series", params={"tvdbId": tvdb}) or []), None)
             if not serie or not serie.get("monitored"):
                 continue
-            if veille is None and maintenant - _iso_epoch(serie.get("added")) < _TROUS_ATTENTE_DEMANDE:
+            if maintenant - _iso_epoch(serie.get("added")) < _TROUS_ATTENTE_DEMANDE:
                 continue
             serie_id = serie["id"]
             # Les saisons que la règle 5 a écartées ne sont pas celles de la demande.
@@ -8699,7 +8440,7 @@ def run_season_holes(ctx: dict[str, Any], veille: dict[int, float] | None = None
             # plusieurs saisons, comble aussi ceux des autres (lecture propre).
             trous_par_saison: dict[int, set[int]] = {}
             for saison in saisons:
-                if veille is None and maintenant - depuis.get(saison, depuis[None]) < _TROUS_ATTENTE_DEMANDE:
+                if maintenant - depuis.get(saison, depuis[None]) < _TROUS_ATTENTE_DEMANDE:
                     continue
                 de_la_saison = [e for e in episodes if e.get("seasonNumber") == saison]
                 voulus = _episodes_wanted(de_la_saison)
@@ -8718,7 +8459,6 @@ def run_season_holes(ctx: dict[str, Any], veille: dict[int, float] | None = None
                     continue
                 if cherchees >= _TROUS_MAX_PAR_PASSAGE:
                     attente += 1
-                    ctx.setdefault("veille_reste", set()).add(tvdb)
                     continue
                 cherchees += 1
                 if clients is None:
@@ -8728,7 +8468,7 @@ def run_season_holes(ctx: dict[str, Any], veille: dict[int, float] | None = None
                                        if s != saison and s not in en_route)) - pris
                 try:
                     verdict = _fill_season_holes(url, cle, serie, saison, episodes, trous, file, clients, dry_serie,
-                                                 ctx, autres, dernier_recours=veille is None)
+                                                 ctx, autres)
                     pris |= set(verdict.get("episodes") or [])
                     verdicts.append(verdict)
                 except Exception as e:
@@ -8744,128 +8484,9 @@ def run_season_holes(ctx: dict[str, Any], veille: dict[int, float] | None = None
     return verdicts, nouveaux
 
 
-def _sonarr_cherche(serie_id: int, commandes: list[dict[str, Any]], maintenant: float,
-                    episodes: Callable[[], set[int]]) -> str:
-    """
-    La commande de Sonarr qui cherche pour cette série, en attente, en cours ou finie depuis
-    moins de _VEILLE_MARGE : son nom, ou « ». Une recherche de tous les manquants (sans
-    série) compte pour toutes. `episodes` : les épisodes de la série, lus seulement pour une
-    recherche d'épisodes.
-    """
-    for c in commandes:
-        nom = c.get("name") or ""
-        if nom not in _VEILLE_COMMANDES:
-            continue
-        if (c.get("status") not in ("queued", "started")
-                and maintenant - _iso_epoch(c.get("ended")) >= _VEILLE_MARGE):
-            continue
-        corps = c.get("body") or {}
-        ids = set(corps.get("seriesIds") or []) | ({corps["seriesId"]} if corps.get("seriesId") else set())
-        if serie_id in ids:
-            return nom
-        if nom in ("MissingEpisodeSearch", "CutoffUnmetEpisodeSearch") and not ids:
-            return nom
-        if nom == "EpisodeSearch" and set(corps.get("episodeIds") or []) & episodes():
-            return nom
-    return ""
-
-
-def run_veille() -> list[dict[str, Any]] | None:
-    """
-    Saisons trouées, examen à la fin de la recherche de Sonarr. Une série demandée dans
-    Seerr (demande créée, approuvée ou modifiée depuis moins de _VEILLE_FENETRE) est
-    examinée dès que Sonarr a fini de chercher pour elle : aucune de ses recherches en
-    attente ou en cours, ni finie depuis moins de _VEILLE_MARGE, le temps que ses prises
-    entrent dans la file. Sans les deux heures d'attente du passage de renfort, qui reste
-    le filet, et qui seul prend la VO de dernier recours. Une demande n'est examinée qu'une
-    fois par changement (marque « veille » dans le journal). Suit la simulation des saisons
-    trouées et la sienne (IMPORT_ASSIST_VEILLE_DRY_RUN). Rend les verdicts, ou None si
-    rien n'était prêt, ou si un autre passage tournait.
-    """
-    if not (SONARR_URL and SONARR_API_KEY and SEERR_URL and SEERR_API_KEY and PROWLARR_URL and PROWLARR_API_KEY):
-        return None
-    dry = IMPORT_ASSIST_PACK_DRY_RUN or IMPORT_ASSIST_TROUS_DRY_RUN or IMPORT_ASSIST_VEILLE_DRY_RUN
-    url, cle = SONARR_URL, SONARR_API_KEY
-    maintenant = time.time()
-    try:
-        demandes = _seerr_tv_modifiees(maintenant - _VEILLE_FENETRE)
-    except Exception as e:
-        log.error("  ⚠ [%s] examen à la fin de la recherche de Sonarr : Seerr injoignable ou réponse inattendue (%s)",
-                  _regle(4), e)
-        return None
-    # Par série : le dernier changement de ses demandes.
-    a_voir: dict[int, dict[str, Any]] = {}
-    for d in demandes:
-        moment = max(_iso_epoch(d.get("createdAt")), _iso_epoch(d.get("updatedAt")))
-        if maintenant - moment < _VEILLE_MARGE or (_assist_last(f"veille-{d.get('id')}", "veille", dry) or 0) >= moment:
-            continue
-        x = a_voir.setdefault(d["media"]["tvdbId"], {"moment": 0.0, "demandes": []})
-        x["moment"] = max(x["moment"], moment)
-        x["demandes"].append(d)
-    if not a_voir:
-        return None
-    try:
-        commandes = _arr_request("GET", url, cle, "command") or []
-    except Exception as e:
-        log.error("  ⚠ [%s] examen à la fin de la recherche de Sonarr : Sonarr injoignable (%s)", _regle(4), e)
-        return None
-    pretes: dict[int, dict[str, Any]] = {}
-    for tvdb, x in a_voir.items():
-        try:
-            serie = next(iter(_arr_request("GET", url, cle, "series", params={"tvdbId": tvdb}) or []), None)
-            if serie is None:
-                continue  # pas encore dans Sonarr : au regard suivant
-            lus: list[set[int]] = []
-
-            def episodes(serie_id: int = serie["id"], lus: list[set[int]] = lus) -> set[int]:
-                if not lus:
-                    lus.append({e["id"] for e in _arr_request("GET", url, cle, "episode",
-                                                              params={"seriesId": serie_id}) or []})
-                return lus[0]
-
-            if _sonarr_cherche(serie["id"], commandes, maintenant, episodes):
-                continue  # Sonarr cherche encore : au regard suivant
-            x["titre"] = serie.get("title") or str(tvdb)
-            pretes[tvdb] = x
-        except Exception as e:
-            log.error("  ⚠ [%s] [sonarr] série TVDB %s : examen à la fin de la recherche en erreur (%s)",
-                      _regle(4), tvdb, e)
-    if not pretes:
-        return None
-    with _assist_exclusive(_ASSIST_LOCK_WAIT) as libre:
-        if not libre:
-            return None  # un passage tourne : au regard suivant
-        # Comme le passage de renfort : la règle 5 d'abord, dont les saisons écartées ne sont pas celles de la demande.
-        # En simulation, elle est simulée ici aussi : elle n'agit pas plus tôt qu'au passage de renfort, et ses
-        # saisons écartées sont les mêmes.
-        _, ecartees = run_accord(dry)
-        try:
-            with qbit_session() as s:
-                torrents = {t["hash"].lower(): t for t in qbit_get_torrents(s)}
-                r = s.get(f"{QBIT_URL}/api/v2/torrents/categories", timeout=10)
-                r.raise_for_status()
-                categories = {nom: (info.get("savePath") or "").rstrip("/") for nom, info in r.json().items()}
-        except Exception as e:
-            log.error("  ⚠ [%s] examen à la fin de la recherche de Sonarr : qBittorrent injoignable (%s)", _regle(4), e)
-            return None
-        ctx: dict[str, Any] = {"torrents": torrents, "categories": categories, "dry_run": IMPORT_ASSIST_DRY_RUN,
-                               "apercu": False, "ecartees": ecartees}
-        verdicts, _ = run_season_holes(ctx, veille={tvdb: x["moment"] for tvdb, x in pretes.items()})
-        for tvdb, x in pretes.items():
-            if tvdb in ctx.get("veille_reste", set()):
-                continue  # une saison attend le regard suivant : la demande n'est pas encore examinée
-            for d in x["demandes"]:
-                _assist_record(f"veille-{d.get('id')}", "sonarr", x["titre"], "veille",
-                               f"demande Seerr {d.get('id')} examinée à la fin de la recherche de Sonarr", dry, 4)
-        log.info("  [%s] examen à la fin de la recherche de Sonarr : %d série(s), %d verdict(s)%s", _regle(4),
-                 len(pretes), len(verdicts), " (simulation)" if dry else "")
-    return verdicts
-
-
 def _fill_season_holes(url: str, cle: str, serie: dict[str, Any], saison: int, episodes: list[dict[str, Any]],
                        trous: set[int], file: list[dict[str, Any]], clients: list[dict[str, Any]],
-                       dry: bool, ctx: dict[str, Any] | None = None, autres: set[int] | None = None,
-                       dernier_recours: bool = True) -> dict[str, Any]:
+                       dry: bool, ctx: dict[str, Any] | None = None, autres: set[int] | None = None) -> dict[str, Any]:
     """
     Comble les trous d'une saison par un pack trouvé dans Prowlarr : seuls les
     fichiers des trous sont téléchargés, dans la catégorie du client de la série.
@@ -8879,15 +8500,6 @@ def _fill_season_holes(url: str, cle: str, serie: dict[str, Any], saison: int, e
     lecture propre aurait fait de plus est journalisé à part, en simulation, comme ce
     qu'aurait trouvé la requête sans tiret (IMPORT_ASSIST_SANS_TIRET_DRY_RUN). Le
     verdict rend les épisodes comblés (`episodes`).
-
-    VO de dernier recours, quand le minimum du profil exige du français : un pack sous ce
-    minimum ne comble que les trous diffusés depuis _TROUS_ATTENTE_VO, et seulement avec
-    `dernier_recours` (le passage de renfort, deux heures au moins après la demande).
-    Faute de pack, ces trous sont pris à l'unité, comme Sonarr les classe
-    (_holes_vo_episodes). Les deux suivent la simulation de IMPORT_ASSIST_VO_DRY_RUN : le
-    verdict reste alors « aucun pack », et ce qu'elle aurait pris est journalisé à part.
-    Sans `dernier_recours` (examen à la fin de la recherche de Sonarr), une saison où rien
-    n'est trouvé reste au passage de renfort (« pack-hole-wait »).
     """
     ctx = {} if ctx is None else ctx
     autres = set(autres or ())
@@ -8956,21 +8568,6 @@ def _fill_season_holes(url: str, cle: str, serie: dict[str, Any], saison: int, e
     with _pack_slots:
         cand, ecartes = _pack_candidate(url, cle, serie, saison, episodes if lecture else de_la_saison, trous, ref,
                                         profil, set(), propre=lecture, toutes=lecture, ctx=ctx, recherches=recherches)
-    # VO de dernier recours : le minimum du profil exige du français. Elle ne comble que les
-    # trous diffusés depuis _TROUS_ATTENTE_VO, et attend le passage de renfort.
-    recours = profil["score_min"] > _VO_PLANCHER
-    diffuse_avant = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - _TROUS_ATTENTE_VO))
-    murs = {e["id"] for e in episodes if (e.get("airDateUtc") or "9999") <= diffuse_avant}
-    eligibles = trous & murs
-    cibles = trous | autres  # les trous que le pack pris comble
-    if cand is None and recours and dernier_recours and eligibles:
-        with _pack_slots:
-            cand, ecartes_vo = _pack_candidate(url, cle, serie, saison, episodes if lecture else de_la_saison,
-                                               eligibles, ref, profil, set(), propre=lecture, toutes=lecture, ctx=ctx,
-                                               recherches=recherches, dernier_recours=True)
-        ecartes += [m for m in ecartes_vo if m not in ecartes]
-        if cand is not None:
-            cibles = eligibles | (autres & murs)
     simulees = ([] if lecture else ["lecture propre"]) + (
         ["requête sans tiret"] if IMPORT_ASSIST_SANS_TIRET_DRY_RUN
         and _pack_queries(serie, saison, sans_tiret=True) != _pack_queries(serie, saison) else [])
@@ -8990,28 +8587,10 @@ def _fill_season_holes(url: str, cle: str, serie: dict[str, Any], saison: int, e
             _assist_record(cle_journal, "sonarr", titre, "pack-hole-fill", details, True, 4)
             _assist_log(4, "✓", "sonarr", titre, details, True)
     if cand is None:
-        aucun = f"{resume}, aucun pack de la saison ne les apporte{_ecarts(ecartes)}"
-        if not (recours and dernier_recours and eligibles):
-            if recours and not dernier_recours:
-                # Rien en français : le passage de renfort cherchera aussi la VO de dernier recours.
-                return fin("pack-hole-wait", f"{aucun} ; la VO de dernier recours attend le passage de renfort")
-            if recours and trous - eligibles:
-                aucun += (f" ; en VO de dernier recours, seulement après {_TROUS_ATTENTE_VO // 86400} jours "
-                          "de diffusion")
-            return fin("pack-hole-none", aucun)
-        return _holes_vo_fin(url, cle, serie, eligibles, trous, profil, ctx, dry, aucun, verdict, fin)
-    couverts = set().union(*cand["par_fichier"].values()) & cibles
-    seulement = _pack_files_for(cand, cibles)
-    details = _holes_fill_details(resume, cand, trous, couverts, seulement, categorie)
-    if cand.get("recours") and trous - cibles:
-        details += (f" ; {len(trous - cibles)} autre(s), diffusé(s) depuis moins de {_TROUS_ATTENTE_VO // 86400} jours, "
-                    "attendent leur version française")
-    if cand.get("recours") and IMPORT_ASSIST_VO_DRY_RUN and not dry:
-        # VO de dernier recours en simulation : le verdict reste « aucun pack », et ce qu'elle
-        # aurait pris est journalisé à part, en simulation.
-        _assist_record(cle_journal, "sonarr", titre, "pack-hole-fill", details, True, 4)
-        _assist_log(4, "✓", "sonarr", titre, details, True)
         return fin("pack-hole-none", f"{resume}, aucun pack de la saison ne les apporte{_ecarts(ecartes)}")
+    couverts = set().union(*cand["par_fichier"].values()) & (trous | autres)
+    seulement = _pack_files_for(cand, trous | autres)
+    details = _holes_fill_details(resume, cand, trous, couverts, seulement, categorie)
     verdict["vo"] = cand["title"]
     verdict["episodes"] = sorted(set(verdict["episodes"]) | couverts)
     if not dry:
@@ -9020,106 +8599,11 @@ def _fill_season_holes(url: str, cle: str, serie: dict[str, Any], saison: int, e
     return fin("pack-hole-fill", details, "✓")
 
 
-def _holes_vo_fin(url: str, cle: str, serie: dict[str, Any], eligibles: set[int], trous: set[int],
-                  profil: dict[str, Any], ctx: dict[str, Any], dry: bool, aucun: str, verdict: dict[str, Any],
-                  fin: Callable[..., dict[str, Any]]) -> dict[str, Any]:
-    """
-    Saisons trouées, sans aucun pack : les trous diffusés depuis _TROUS_ATTENTE_VO sont pris
-    à l'unité, en VO de dernier recours (_holes_vo_episodes). Sa propre simulation : quand
-    la saison agit mais pas elle, le verdict reste « aucun pack », et ce qu'elle aurait pris
-    est journalisé à part, en simulation.
-    """
-    dry_vo = dry or IMPORT_ASSIST_VO_DRY_RUN
-    prises, ecarts = _holes_vo_episodes(url, cle, serie, eligibles, profil, ctx, dry_vo)
-    attente = (f" ; {len(trous - eligibles)} autre(s), diffusé(s) depuis moins de {_TROUS_ATTENTE_VO // 86400} jours, "
-               "attendent leur version française" if trous - eligibles else "")
-    if not prises:
-        return fin("pack-hole-none", f"{aucun} ; en dernier recours, aucune release à l'unité que Sonarr prendrait"
-                                     f"{_ecarts(ecarts)}{attente}")
-    pris = set().union(*(eps for _, eps in prises))
-    details = (f"{aucun} → en dernier recours, {len(pris)} épisode(s) pris à l'unité, en tête du classement de "
-               "Sonarr, son refus « score sous le minimum » levé : "
-               + " ; ".join(f"{r.get('title')} ({r.get('indexer')}, {r.get('seeders')} source(s), score "
-                            f"{r.get('customFormatScore')})" for r, _ in prises[:3])
-               + (f" et {len(prises) - 3} autre(s)" if len(prises) > 3 else "")
-               + (f" ; {len(eligibles - pris)} trou(s) sans release" if eligibles - pris else "")
-               + attente + _ecarts(ecarts))
-    if dry_vo and not dry:
-        titre = verdict["title"]
-        _assist_record(verdict["download_id"], "sonarr", titre, "pack-hole-vo", details, True, 4)
-        _assist_log(4, "✓", "sonarr", titre, details, True)
-        return fin("pack-hole-none", f"{aucun}{attente}")
-    verdict["episodes"] = sorted(set(verdict["episodes"]) | pris)
-    return fin("pack-hole-vo", details, "✓")
-
-
-def _holes_vo_episodes(url: str, cle: str, serie: dict[str, Any], eligibles: set[int], profil: dict[str, Any],
-                       ctx: dict[str, Any], dry: bool) -> tuple[list[tuple[dict[str, Any], set[int]]], list[str]]:
-    """
-    VO de dernier recours, faute de pack : chaque trou est cherché à l'unité par la recherche
-    interactive de Sonarr (_TROUS_VO_MAX au plus), et la release qu'il classe en tête est
-    prise, comme « télécharger quand même » dans Sonarr. Seul son refus « score sous le
-    minimum du profil » est levé, au plancher de _VO_PLANCHER : ni BR-DISK, ni Extras. Elle
-    n'apporte que des trous, et le détrompeur la veut de cette série, comme pour la règle 6.
-    Rend les releases prises (en simulation : qui l'auraient été) avec leurs épisodes, et
-    les motifs d'écart.
-    """
-    plancher = min(profil["score_min"], _VO_PLANCHER)
-    detrompeur = not IMPORT_ASSIST_DETROMPEUR_DRY_RUN
-    deja = set(ctx.get("torrents") or {})
-    prises: list[tuple[dict[str, Any], set[int]]] = []
-    ecarts: list[str] = []
-    pris: set[int] = set()
-    cherches = 0
-    for episode in sorted(eligibles):
-        if episode in pris:
-            continue  # apporté par la release d'un trou précédent (épisode double)
-        if cherches >= _TROUS_VO_MAX:
-            break
-        cherches += 1
-        try:
-            resultats = _arr_request("GET", url, cle, "release", params={"episodeId": episode}, timeout=300) or []
-        except Exception as e:
-            # Les indexeurs ne répondent pas : les trous suivants attendront l'examen suivant.
-            ecarts.append(f"recherche de Sonarr en erreur ({e})")
-            break
-        for r in resultats:
-            eps = {e.get("id") for e in r.get("mappedEpisodeInfo") or []}
-            if (not eps or not eps <= eligibles - pris or r.get("protocol") != "torrent"
-                    or (r.get("infoHash") or "").lower() in deja
-                    or not all(_REFUS_MINIMUM in m.lower() for m in r.get("rejections") or [])
-                    or (r.get("customFormatScore") or 0) < plancher):
-                continue
-            titre = r.get("title") or ""
-            v = _detrompeur("sonarr", serie, [titre], ctx, publie=r.get("publishDate"))
-            if v.sens != "oeuvre":
-                if detrompeur:
-                    ecarts.append(f"{titre} : {v.raison}")
-                    if v.sens == "inconnu":
-                        break
-                    continue
-                if v.sens != "inconnu":
-                    _detrompe_note(f"detrompeur:{(r.get('infoHash') or titre).lower()[:120]}", "sonarr", titre, 4,
-                                   f"{v.raison} → release écartée des trous de {serie.get('title')}")
-            if not dry:
-                try:
-                    # Un seul appel : qBittorrent refuserait de nouveau un torrent qu'il a déjà.
-                    _arr_request("POST", url, cle, "release", json={"guid": r["guid"], "indexerId": r["indexerId"]},
-                                 timeout=120, retries=0)
-                except Exception as e:
-                    ecarts.append(f"{titre} refusée par Sonarr ({e})")
-                    break
-            pris |= eps
-            prises.append((r, eps))
-            break
-    return prises, ecarts
-
-
 def _holes_fill_details(resume: str, cand: dict[str, Any], trous: set[int], couverts: set[int],
                         seulement: list[str], categorie: str) -> str:
     """Le compte rendu d'un pack pris pour des trous."""
-    details = (f"{resume} → pris {'en dernier recours, ' if cand.get('recours') else ''}{'en VO ' if cand['vo'] else ''}"
-               f"dans {cand['title']} ({cand['indexer']}, {cand['seeders']} sources, score {cand['score']}) : "
+    details = (f"{resume} → pris {'en VO ' if cand['vo'] else ''}dans {cand['title']} "
+               f"({cand['indexer']}, {cand['seeders']} sources, score {cand['score']}) : "
                f"{len(seulement)} fichier(s) téléchargé(s) sur {len(cand['par_fichier'])}, dans {categorie}")
     if couverts - trous:
         details += f", avec {len(couverts - trous)} trou(s) d'autres saisons"
@@ -9311,26 +8795,6 @@ def _seerr_tv_requests(depuis: float) -> list[dict[str, Any]]:
                 return demandes
             media = d.get("media") or {}
             if d.get("type") == "tv" and d.get("status") in (2, 5) and media.get("tmdbId") and media.get("tvdbId"):
-                demandes.append(d)
-        skip += len(lot)
-        if not lot or skip >= ((page.get("pageInfo") or {}).get("results") or 0):
-            return demandes
-
-
-def _seerr_tv_modifiees(depuis: float) -> list[dict[str, Any]]:
-    """
-    Demandes de séries approuvées ou terminées, changées depuis cette date : créées,
-    approuvées ou modifiées. Les plus récemment changées d'abord.
-    """
-    demandes: list[dict[str, Any]] = []
-    skip = 0
-    while True:
-        page = _seerr_get("request", take=_ACCORD_PAGE, skip=skip, filter="all", sort="modified") or {}
-        lot = page.get("results") or []
-        for d in lot:
-            if max(_iso_epoch(d.get("createdAt")), _iso_epoch(d.get("updatedAt"))) < depuis:
-                return demandes
-            if d.get("type") == "tv" and d.get("status") in (2, 5) and (d.get("media") or {}).get("tvdbId"):
                 demandes.append(d)
         skip += len(lot)
         if not lot or skip >= ((page.get("pageInfo") or {}).get("results") or 0):
@@ -9762,35 +9226,13 @@ def _race_grabs(url: str, cle: str, hashes: set[str]) -> tuple[set[str], set[tup
     return guids, prises
 
 
-def _race_floor(arr: str, url: str, cle: str, media: int | None, record: dict[str, Any]) -> int | None:
-    """
-    VO de dernier recours : une release morte prise sous le score minimum de son profil (la
-    règle 4 en prend ainsi, quand ce minimum exige du français) n'a d'autres versions qu'en
-    dessous de lui. La course lève alors aussi ce refus, au plancher de _VO_PLANCHER :
-    rend ce plancher. None si l'original atteignait le minimum, ou si son score est inconnu.
-    Seulement quand la VO de dernier recours agit (IMPORT_ASSIST_VO_DRY_RUN, vu par
-    _race_try).
-    """
-    score = record.get("customFormatScore")
-    if score is None or media is None:
-        return None
-    fiche = _arr_request("GET", url, cle, f"{'movie' if arr == 'radarr' else 'series'}/{media}") or {}
-    profil_id = fiche.get("qualityProfileId")
-    minimum = ((_arr_request("GET", url, cle, f"qualityprofile/{profil_id}") or {}) if profil_id else {}).get(
-        "minFormatScore") or 0
-    return min(minimum, _VO_PLANCHER) if score < minimum else None
-
-
 def _alternatives(arr: str, url: str, cle: str, film: int | None, episodes: set[int], guids: set[str],
-                  prises: set[tuple[str, str]], essayees: list[str], hashes: set[str],
-                  plancher: int | None = None) -> list[dict[str, Any]]:
+                  prises: set[tuple[str, str]], essayees: list[str], hashes: set[str]) -> list[dict[str, Any]]:
     """
     Les autres versions du même film ou des mêmes épisodes, d'après la recherche
     interactive de l'*arr, dans son ordre de préférence. Seuls les refus « la place
     est prise dans la file » et « pas assez de sources » sont passés outre : une
-    version sans source peut revenir, comme l'original. Avec `plancher` (_race_floor),
-    l'original était une VO de dernier recours : le refus « score sous le minimum du
-    profil » l'est aussi, pour une version notée au moins `plancher`.
+    version sans source peut revenir, comme l'original.
 
     La release déjà prise se reconnaît à son guid, ou à son titre sur le même
     indexeur. Le nom du torrent ne dit rien (`Parking.mkv`), et le titre noté à la
@@ -9808,15 +9250,13 @@ def _alternatives(arr: str, url: str, cle: str, film: int | None, episodes: set[
         resultats = _arr_request("GET", url, cle, "release", params={"episodeId": min(episodes)}, timeout=300) or []
         memes = [r for r in resultats if episodes <= {e.get("id") for e in r.get("mappedEpisodeInfo") or []}]
     deja = {t.lower() for t in essayees}
-    admis = _MORT_REFUS_ADMIS + ((_REFUS_MINIMUM,) if plancher is not None else ())
     return [
         r for r in memes
         if r.get("protocol") == "torrent" and r.get("guid") not in guids
         and ((r.get("indexer") or "").lower(), (r.get("title") or "").lower()) not in prises
         and (r.get("title") or "").lower() not in deja
         and (r.get("infoHash") or "").lower() not in hashes
-        and all(any(a in m.lower() for a in admis) for m in r.get("rejections") or [])
-        and (plancher is None or (r.get("customFormatScore") or 0) >= plancher)
+        and all(any(a in m.lower() for a in _MORT_REFUS_ADMIS) for m in r.get("rejections") or [])
     ]
 
 
@@ -9923,9 +9363,7 @@ def _race_try(arr: str, url: str, cle: str, dl: str, records: list[dict[str, Any
     else:
         guids, prises = _race_grabs(url, cle, hashes)
         prises.add(((records[0].get("indexer") or "").lower(), titre.lower()))
-        cands = _alternatives(arr, url, cle, media, episodes, guids, prises, essayees, hashes | set(ctx["torrents"]),
-                              plancher=_race_floor(arr, url, cle, media, records[0])
-                              if (arr == "radarr" or episodes) and not IMPORT_ASSIST_VO_DRY_RUN else None)
+        cands = _alternatives(arr, url, cle, media, episodes, guids, prises, essayees, hashes | set(ctx["torrents"]))
         alt, refus = _race_choice(arr, url, cle, media, cands, ctx, dl, titre)
         if not cands:
             details = f"{depuis}, aucune autre version trouvée : on attend, le torrent reste en route"
@@ -11135,14 +10573,17 @@ def stats():
 
 def create_app() -> Flask:
     """Factory pour gunicorn : `gunicorn 'app:create_app()'`."""
+    logs.par_jour(os.path.join(os.path.dirname(DB_PATH), "logs"), LOG_RETENTION_DAYS)
     init_db()
     log.info("Corbeille globale : %s", {"off": "désactivée", "simulation": "en simulation",
                                        "active": "ACTIVE"}[CORBEILLE_GLOBALE])
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=import_assist_loop, daemon=True).start()
-    import etat  # importé ici : etat importe app
+    import alertes  # importés ici : tous deux importent app
+    import etat
 
     threading.Thread(target=etat.boucle, daemon=True).start()
+    threading.Thread(target=alertes.boucle, daemon=True).start()
     return app
 
 
