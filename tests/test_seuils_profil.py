@@ -129,7 +129,8 @@ def candidat(prowlarr, partiel, complet):
     ref = app._release_ref("u", "k", partiel, p)
     episodes = [{"id": 3000 + n, "seasonNumber": 1, "episodeNumber": n} for n in range(1, 4)]
     serie = {"id": SERIE, "title": "Haunted Hotel", "qualityProfileId": 7, "alternateTitles": []}
-    return app._pack_candidate("u", "k", serie, 1, episodes, {3001, 3002, 3003}, ref, p, set()), ref
+    cands, ecartes = app._pack_candidates("u", "k", serie, 1, episodes, {3001, 3002, 3003}, ref, p, set())
+    return (next(iter(cands), None), ecartes), ref
 
 
 def test_un_pack_anglais_ne_remplace_pas_un_partiel_francais(prowlarr):

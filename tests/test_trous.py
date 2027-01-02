@@ -9,6 +9,7 @@ import time
 from contextlib import contextmanager
 
 import pytest
+import requests
 from faux import FauxQbit, faux_arr
 
 import app
@@ -58,7 +59,7 @@ def stugo(monkeypatch, caplog):
                  for n in DANS_LA_FILE],
         "packs": [{"title": PACK, "protocol": "torrent", "downloadUrl": "http://prowlarr.invalid/1", "seeders": 3,
                    "size": 9_400_000_000, "indexer": "nCore"}],
-        "ajouts": [], "recherches": [],
+        "tvdb": [454056], "refusees": [], "ajouts": [], "recherches": [],
     }
     serie = {"id": SERIE, "title": "StuGo", "monitored": True, "tags": [17], "qualityProfileId": 7,
              "seasons": [{"seasonNumber": 0, "monitored": False}, {"seasonNumber": 1, "monitored": True}]}
@@ -71,13 +72,14 @@ def stugo(monkeypatch, caplog):
          "fields": [{"name": "tvCategory", "value": "Séries"}]},
     ]
     routes = {
-        # Une série par demande : StuGo pour son identifiant TVDB, une autre pour les autres.
-        ("GET", "series"): lambda kw: [dict(serie, added=etat["ajoutee"],
-                                            id=SERIE if kw["params"]["tvdbId"] == 454056 else kw["params"]["tvdbId"])],
+        # StuGo, et une autre série par autre identifiant TVDB.
+        ("GET", "series"): lambda kw: [dict(serie, added=etat["ajoutee"], tvdbId=t, id=SERIE if t == 454056 else t)
+                                       for t in etat["tvdb"]],
         ("GET", "episode"): lambda kw: etat["episodes"],
         ("GET", "queue/details"): lambda kw: etat["file"],
         ("GET", "downloadclient"): clients,
         ("GET", "episodefile"): [{"seasonNumber": 1, "sceneName": "StuGo.S01E14.Truck.Everlasting.1080p.HULU.WEB-DL.DD5.1.H.264-NTb"}],
+        ("GET", "blocklist"): lambda kw: {"records": etat["refusees"]},
         ("GET", "parse"): parse,
         ("GET", "qualityprofile/7"): {"items": [{"quality": {"id": 5}, "allowed": True},
                                                 {"quality": {"id": 3}, "allowed": True}],
@@ -90,13 +92,19 @@ def stugo(monkeypatch, caplog):
     def session():
         yield qb
 
+    def panne(*args, **kwargs):
+        raise requests.ConnectionError("Seerr injoignable")
+
     for nom, valeur in {"SONARR_URL": "http://sonarr.invalid", "SONARR_API_KEY": "tests",
                         "SEERR_URL": "http://seerr.invalid", "SEERR_API_KEY": "tests",
                         "PROWLARR_URL": "http://prowlarr.invalid", "PROWLARR_API_KEY": "tests",
-                        "IMPORT_ASSIST_PACK_DRY_RUN": False, "IMPORT_ASSIST_TROUS_DRY_RUN": False}.items():
+                        "IMPORT_ASSIST_PACK_DRY_RUN": False, "IMPORT_ASSIST_TROUS_DRY_RUN": False,
+                        "IMPORT_ASSIST_MORT_DRY_RUN": False, "IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN": False}.items():
         monkeypatch.setattr(app, nom, valeur)
     monkeypatch.setattr(app, "_arr_request", faux_arr(routes, []))
     monkeypatch.setattr(app, "_seerr_tv_requests", lambda depuis: etat["demandes"])
+    monkeypatch.setattr(app, "_seerr_search", panne)  # le détrompeur juge « inconnu », tout de suite
+    monkeypatch.setattr(app, "_seerr_get", panne)
     monkeypatch.setattr(app, "_prowlarr_search", lambda requete: etat["recherches"].append(requete) or list(etat["packs"]))
     monkeypatch.setattr(app, "_fetch_torrent", lambda lien: torrent_du_pack(etat["packs"][0]["title"]))
     monkeypatch.setattr(app, "qbit_session", session)
@@ -185,10 +193,9 @@ def test_une_saison_n_est_pas_recherchee_deux_fois_en_3_jours(stugo):
     stugo["packs"] = []
     verdicts, _ = app.run_season_holes(contexte())
     assert verdicts[0]["decision"] == "pack-hole-none"
-    # « StuGo S01 » une seule fois, puis le titre seul pour la lecture propre, en simulation.
-    assert stugo["recherches"] == ["StuGo S01", "StuGo"]
+    assert stugo["recherches"] == ["StuGo S01"]
     assert app.run_season_holes(contexte()) == ([], 0)
-    assert stugo["recherches"] == ["StuGo S01", "StuGo"]
+    assert stugo["recherches"] == ["StuGo S01"]
 
 
 def test_rien_tant_que_le_pack_ajoute_est_en_route(stugo):
@@ -214,6 +221,7 @@ def test_la_saison_ecartee_par_la_regle_5_n_est_pas_comblee(stugo):
 
 
 def test_deux_saisons_au_plus_par_passage(stugo, caplog):
+    stugo["tvdb"] = [1, 2, 3]
     stugo["demandes"] = [{"media": {"tvdbId": tvdb, "tmdbId": tvdb}, "createdAt": il_y_a(2 * 86400)} for tvdb in (1, 2, 3)]
     stugo["packs"] = []
     verdicts, nouveaux = app.run_season_holes(contexte())
@@ -238,25 +246,26 @@ def test_le_passage_de_renfort_a_lieu_toutes_les_heures():
 
 # ── Saisons tenues par un téléchargement mort, et demandes par saison ────────
 
-def mourir(stugo, dead_wait=True, seeds=0):
+def mourir(stugo, seeds=0):
     """Les téléchargements de la file deviennent un seul magnet mort-né, comme Pokémon S04."""
     mort = "d" * 40
     for q in stugo["file"]:
         q["downloadId"] = mort.upper()
-    if dead_wait:
-        app._assist_record(mort, "sonarr", "magnet", "dead-wait", "aucune autre version trouvée", False, 6)
     return {mort: {"hash": mort, "progress": 0, "state": "metaDL", "added_on": time.time() - 20 * 3600,
                    "last_activity": time.time() - 20 * 3600, "num_seeds": seeds, "dlspeed": 0, "downloaded": 0}}
 
 
-def test_un_mort_sans_autre_version_ne_tient_pas_ses_episodes(stugo):
-    app.run_season_holes(contexte(mourir(stugo)))
+def test_un_mort_ne_tient_pas_ses_episodes(stugo):
+    [verdict], _ = app.run_season_holes(contexte(mourir(stugo)))
     [(_, _, _, seulement)] = stugo["ajouts"]
     assert len(seulement) == 38  # les 40, moins les 2 qui ont un fichier
+    assert "38 épisode(s) diffusé(s) et sans fichier, dont 7 qu'un téléchargement mort devait apporter" in verdict["reason"]
 
 
-def test_un_mort_encore_en_course_tient_ses_episodes(stugo):
-    app.run_season_holes(contexte(mourir(stugo, dead_wait=False)))
+@pytest.mark.parametrize("interrupteur", ["IMPORT_ASSIST_MORT_DRY_RUN", "IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN"])
+def test_en_simulation_un_mort_tient_ses_episodes(stugo, monkeypatch, interrupteur):
+    monkeypatch.setattr(app, interrupteur, True)
+    app.run_season_holes(contexte(mourir(stugo)))
     [(_, _, _, seulement)] = stugo["ajouts"]
     assert len(seulement) == 31
 

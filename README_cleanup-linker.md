@@ -111,8 +111,8 @@ services:
       - IMPORT_ASSIST_SANS_TIRET_DRY_RUN=false  # règle 4 · titres à tiret cherchés aussi sans lui
       - IMPORT_ASSIST_LECTURE_DRY_RUN=false  # règle 4 · lecture propre
       - IMPORT_ASSIST_ACCORD_DRY_RUN=false   # règle 5 · bonne saison
-      - IMPORT_ASSIST_MORT_DRY_RUN=false     # règle 6 · téléchargement mort
-      - IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN=false  # règle 6 · mort-nés jugés plus tôt
+      - IMPORT_ASSIST_MORT_DRY_RUN=false     # règles 4 et 6 · téléchargement mort
+      - IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN=false  # règles 4 et 6 · mort-nés jugés plus tôt
       - IMPORT_ASSIST_INUTILE_DRY_RUN=false  # règle 7 · téléchargement inutile
       - IMPORT_ASSIST_DETROMPEUR_DRY_RUN=false  # règles 2, 4, 6 et 7 · détrompeur
       - IMPORT_ASSIST_PIEGE_DRY_RUN=false    # règle 7 · release piégée
@@ -187,8 +187,8 @@ Les variables de simulation de l'assistant (`IMPORT_ASSIST_*_DRY_RUN`) ne font a
 | `IMPORT_ASSIST_PACK_DRY_RUN` | `true` | Simulation de la règle 4 · pack incomplet |
 | `IMPORT_ASSIST_TROUS_DRY_RUN` | `true` | Simulation des saisons trouées (règle 4). Elles suivent aussi la simulation de la règle 4 |
 | `IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN` | `true` | Simulation des saisons trouées des séries qu'aucune demande Seerr des 30 derniers jours ne nomme. Elle suit aussi celle des saisons trouées |
-| `IMPORT_ASSIST_SANS_TIRET_DRY_RUN` | `true` | Simulation de la requête sans tiret de la règle 4 : « Mushi-Shi » est aussi cherché « Mushishi ». En simulation, ce qu'elle aurait trouvé de plus pour une saison trouée est journalisé à part |
-| `IMPORT_ASSIST_LECTURE_DRY_RUN` | `true` | Simulation de la lecture propre de la règle 4 : vidéos et releases que Sonarr ne sait pas lire, trous comblés depuis le disque. Elle suit aussi la simulation de la règle 4, et celle des saisons trouées pour celles-ci. En simulation, ce qu'elle aurait fait de plus est journalisé à part |
+| `IMPORT_ASSIST_SANS_TIRET_DRY_RUN` | `true` | Simulation de la requête sans tiret de la règle 4 : « Mushi-Shi » est aussi cherché « Mushishi ». En simulation, elle n'est pas faite |
+| `IMPORT_ASSIST_LECTURE_DRY_RUN` | `true` | Simulation de la lecture propre de la règle 4 : vidéos et releases que Sonarr ne sait pas lire, trous comblés depuis le disque. Elle suit aussi la simulation de la règle 4, et celle des saisons trouées pour celles-ci. En simulation, ce qu'elle aurait importé depuis le disque, ou lu d'un pack partiel, est journalisé ; ses recherches ne sont pas faites |
 | `IMPORT_ASSIST_DETROMPEUR_DRY_RUN` | `true` | Simulation du détrompeur des règles 2, 4, 6 et 7 : une release d'une autre œuvre du même titre n'est ni renommée, ni prise pour une course, ni gardée comme pack ou comme prise, et elle est retirée de la file en liste noire, pour ce seul média. Il cherche les autres œuvres dans Seerr ; sans Seerr, seule une publication bien avant la sortie du média condamne une release, et une année qui n'est pas la sienne fait douter. En simulation, les règles décident comme avant, et ce qu'il aurait changé est journalisé à part (`detrompe`). Voir [le détrompeur](#le-détrompeur--une-release-dune-autre-œuvre) |
 | `IMPORT_ASSIST_PACK_MIN_SCORE` | `50` | Score de formats minimal d'un pack complet de remplacement, sans le bonus de pack. Il peut être plus bas que celui du pack incomplet : mieux vaut une saison sans trou. En dessous, un pack d'une autre langue ne sert qu'à combler les trous, fichier par fichier. Vaut pour les profils sans format « langue : French » à une seule condition ; ceux qui en ont un, comme le profil Opti, prennent les trois quarts de son score (15000) |
 | `PROWLARR_URL` | — | URL Prowlarr, où la règle 4 cherche les packs complets. Vide = elle signale les packs partiels sans rien remplacer |
@@ -196,11 +196,11 @@ Les variables de simulation de l'assistant (`IMPORT_ASSIST_*_DRY_RUN`) ne font a
 | `IMPORT_ASSIST_ACCORD_DRY_RUN` | `true` | Simulation de la règle 5 · bonne saison |
 | `SEERR_URL` | — | URL Seerr, d'où la règle 5 lit les demandes, et la règle 2 les titres français et anglais d'un média. Vide = règle 5 désactivée, et la règle 2 se contente des titres de l'*arr |
 | `SEERR_API_KEY` | — | Clé API Seerr (Paramètres → Général) |
-| `IMPORT_ASSIST_MORT_DRY_RUN` | `true` | Simulation de la règle 6 · téléchargement mort |
-| `IMPORT_ASSIST_MORT_JOURS` | `3` | Jours sans rien recevoir, sans source connectée, au bout desquels un téléchargement est jugé mort. C'est aussi l'écart minimal entre deux recherches d'une autre version |
-| `IMPORT_ASSIST_MORT_ESSAIS` | `5` | Nombre maximal d'autres versions essayées pour un même téléchargement mort |
+| `IMPORT_ASSIST_MORT_DRY_RUN` | `true` | Simulation de la règle 6 · téléchargement mort, pour les films. Pour les séries, tant qu'elle simule, un téléchargement mort garde ses épisodes, et les saisons trouées (règle 4) ne les cherchent pas |
+| `IMPORT_ASSIST_MORT_JOURS` | `3` | Jours sans rien recevoir, sans source connectée, au bout desquels un téléchargement est jugé mort. Pour un film, c'est aussi l'écart minimal entre deux recherches d'une autre version |
+| `IMPORT_ASSIST_MORT_ESSAIS` | `5` | Nombre maximal d'autres versions essayées pour un même film. Pour un épisode, passé ce nombre d'autres versions mortes, il en faut une qui ait des sources |
 | `IMPORT_ASSIST_MORT_JAMAIS_HEURES` | `12` | Heures au bout desquelles un torrent mort-né, qui n'a jamais rien reçu ni jamais vu de copie complète, est jugé mort, sans attendre `IMPORT_ASSIST_MORT_JOURS` |
-| `IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN` | `true` | Simulation de ce délai court. Passé `IMPORT_ASSIST_MORT_JOURS`, un mort-né suit la règle 6 comme les autres |
+| `IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN` | `true` | Simulation de ce délai court. Passé `IMPORT_ASSIST_MORT_JOURS`, un mort-né est traité comme les autres |
 | `IMPORT_ASSIST_INUTILE_DRY_RUN` | `true` | Simulation de la règle 7 · téléchargement inutile |
 | `IMPORT_ASSIST_PIEGE_DRY_RUN` | `true` | Simulation de la release piégée de la règle 7 : un torrent sans vidéo, avec un exécutable ou un script |
 | `IMPORT_ASSIST_PRISES_DRY_RUN` | `true` | Simulation du contrôle des prises de la règle 7 : chaque prise de Sonarr et de Radarr passe par le détrompeur, puis par la portée de son torrent. Il suit aussi la simulation de la règle 7. Voir [le contrôle des prises](#le-contrôle-des-prises--chaque-prise-de-sonarr-et-de-radarr) |
@@ -726,9 +726,9 @@ Un seul passage tourne à la fois, quel que soit le process gunicorn qui le lanc
 |-------|--------------|-----------------|
 | 1 · débloquer la file | `IMPORT_ASSIST_DRY_RUN=false` | Sort de la file un téléchargement déjà importé, et cherche ses épisodes manquants |
 | 2 · torrent mal nommé | `IMPORT_ASSIST_NOM_DRY_RUN=false`, `IMPORT_ASSIST_IDENTITE_DRY_RUN=false` pour l'identité confirmée, et `IMPORT_ASSIST_ILLISIBLE_DRY_RUN=false` pour un téléchargement illisible | Renomme un torrent que l'*arr ne reconnaît pas, ou ne sait pas lire, avec le titre de sa release, ou avec un nom refait une fois l'identité confirmée sans l'identifiant de l'indexeur, pour qu'il l'importe lui-même |
-| 4 · pack incomplet | `IMPORT_ASSIST_PACK_DRY_RUN=false`, `IMPORT_ASSIST_TROUS_DRY_RUN=false` pour les saisons trouées (et `IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN` pour les demandes de plus de 30 jours), `IMPORT_ASSIST_LECTURE_DRY_RUN=false` pour la lecture propre, et `IMPORT_ASSIST_SANS_TIRET_DRY_RUN=false` pour les titres sans tiret | Remplace un pack de saison partiel par un pack complet, ou comble ses trous. Comble aussi par un pack les trous d'une saison demandée qu'aucune release à l'unité n'apporte, d'abord depuis le disque. Lit elle-même les vidéos et les releases que Sonarr ne sait pas lire |
+| 4 · pack incomplet | `IMPORT_ASSIST_PACK_DRY_RUN=false`, `IMPORT_ASSIST_TROUS_DRY_RUN=false` pour les saisons trouées (et `IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN` pour les demandes de plus de 30 jours), `IMPORT_ASSIST_LECTURE_DRY_RUN=false` pour la lecture propre, et `IMPORT_ASSIST_SANS_TIRET_DRY_RUN=false` pour les titres sans tiret | Remplace un pack de saison partiel par un pack complet, ou comble ses trous. Comble aussi par un pack les trous d'une saison demandée qu'aucune release à l'unité n'apporte, d'abord depuis le disque, et y cherche une autre version des épisodes qu'un téléchargement mort devait apporter. Lit elle-même les vidéos et les releases que Sonarr ne sait pas lire |
 | 5 · bonne saison | `IMPORT_ASSIST_ACCORD_DRY_RUN=false` | Range dans la bonne saison TVDB ce que Seerr a demandé sous un autre numéro |
-| 6 · téléchargement mort | `IMPORT_ASSIST_MORT_DRY_RUN=false`, et `IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN=false` pour les mort-nés | Lance une autre version en parallèle d'un téléchargement qui ne reçoit plus rien ; la première finie gagne |
+| 6 · téléchargement mort | `IMPORT_ASSIST_MORT_DRY_RUN=false`, et `IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN=false` pour les mort-nés | Lance une autre version d'un film en parallèle d'un téléchargement qui ne reçoit plus rien ; la première finie gagne. Pour une série, c'est la règle 4 qui la cherche |
 | 7 · téléchargement inutile | `IMPORT_ASSIST_INUTILE_DRY_RUN=false`, `IMPORT_ASSIST_PIEGE_DRY_RUN=false` pour les releases piégées, `IMPORT_ASSIST_PRISES_DRY_RUN=false` pour le contrôle des prises, et `IMPORT_ASSIST_LANGUE_REELLE_DRY_RUN=false` pour sa langue réelle | Sort de la file, sans blacklist, un téléchargement bloqué qui n'apporterait rien, et le met en corbeille, où il continue de seeder. Une release piégée, elle, est blacklistée par l'*arr et arrêtée. Contrôle aussi chaque prise de Sonarr et de Radarr : une prise d'une autre œuvre, dont l'*arr n'importerait rien d'utile, ou qui n'apporte aucune langue meilleure que le fichier en place, sort de la file en liste noire ; d'un torrent trop large, seules les vidéos utiles sont téléchargées |
 
 Principes communs :
@@ -779,7 +779,7 @@ Une release finie, ou un torrent privé déjà entamé, n'est pas arrêtée : el
 Son interrupteur est `IMPORT_ASSIST_DETROMPEUR_DRY_RUN`, en simulation par défaut. En simulation, les règles décident comme avant, et ce que le détrompeur aurait changé est journalisé à part, une fois par jour, sous la décision `detrompe` :
 
 ```
-INFO     [SIMULATION] ⚠ [règle 6 · téléchargement mort] [sonarr] Rurouni Kenshin S01E05 : détrompeur : Rurouni.Kenshin.2023.S01E05.MULTi.1080p refusée, l'année de « Rurouni.Kenshin.2023.S01E05.MULTi.1080p » est celle de Rurouni Kenshin (2023, série), pas celle de Rurouni Kenshin (1996) → la course aurait pris Rurouni.Kenshin.S01E05.FRENCH.DVDRip
+INFO     [SIMULATION] ⚠ [règle 6 · téléchargement mort] [radarr] Bug 2006 : détrompeur : Bug.1975.1080p.BluRay refusée, l'année de « Bug.1975.1080p.BluRay » est celle de Bug (1975, film), pas celle de Bug (2006) → la course aurait pris Bug.2006.FRENCH.DVDRip
 ```
 
 Les autres œuvres d'un média, et les fiches TMDB lues, sont gardées 24 h.
@@ -922,36 +922,51 @@ Les remplacements sont dans la table `pack_replace`.
 
 **Saisons trouées.** Sonarr cherche les épisodes d'une série à son ajout, puis n'écoute plus que le RSS. Un épisode sans release à l'unité reste donc manquant, même quand un pack de la saison existe : Sonarr refuse ce pack, parce que d'autres épisodes ont déjà mieux ou sont dans la file. StuGo, demandé le 20 novembre 2026, en est l'exemple. Sur 40 épisodes, 2 avaient un fichier, 7 étaient dans la file, et les 31 autres n'avaient aucune release à l'unité. Un pack anglais de la saison existait.
 
-À chaque passage de renfort, l'assistant regarde les séries demandées dans Seerr, les demandes récentes d'abord, saison surveillée par saison surveillée. Une série qu'aucune demande des 30 derniers jours ne nomme suit aussi `IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN` : en simulation, elle est examinée sans que rien ne parte. Une série demandée de nouveau est examinée comme avant l'élargissement, toutes ses saisons surveillées comprises : la recherche de Sonarr qui suit la demande les couvre toutes. Une série dont chaque saison a, d'après les statistiques de Sonarr, un fichier pour chaque épisode surveillé déjà diffusé n'est pas lue plus avant. Un trou est un épisode :
+À chaque passage de renfort, l'assistant regarde les séries demandées dans Seerr, les demandes récentes d'abord, saison surveillée par saison surveillée, puis celles dont un téléchargement de la file est mort. Une série qu'aucune demande des 30 derniers jours ne nomme suit aussi `IMPORT_ASSIST_TROUS_ELARGI_DRY_RUN` : en simulation, elle est examinée sans que rien ne parte. Une série demandée de nouveau est examinée comme avant l'élargissement, toutes ses saisons surveillées comprises : la recherche de Sonarr qui suit la demande les couvre toutes. Une série dont chaque saison a, d'après les statistiques de Sonarr, un fichier pour chaque épisode surveillé déjà diffusé n'est pas lue plus avant. Un trou est un épisode :
 - diffusé depuis plus de 24 h ;
 - surveillé, sans fichier ;
-- sans téléchargement dans la file de Sonarr. Un téléchargement mort pour lequel la règle 6 n'a trouvé aucune autre version ne compte pas : le pack part en parallèle, le mort reste, et le premier fini gagne. C'est le cas de Pokémon S04, un magnet resté sans liste de fichiers. Une version qu'une course a prise en plus, morte à son tour, ne compte pas non plus : le verdict de la course, noté au nom de l'original, vaut pour elle. Les deux packs morts de Mushi-Shi S02 tenaient ainsi ses dix trous ;
+- sans téléchargement dans la file de Sonarr. Un téléchargement mort ne compte pas (voir plus bas) ;
 - d'une série ajoutée depuis plus de 2 h, et d'une saison demandée depuis plus de 2 h. La recherche de Sonarr à l'ajout prend une minute : American Dragon, demandée à 23:18:00, avait ses releases à 23:18:57. Pour une série déjà diffusée, ce qui manque ensuite manque pour de bon, car le RSS n'apporte que des nouveautés. Seule la diffusion récente garde 24 h, le temps que la release à l'unité arrive. Chaque saison compte depuis sa propre demande : la saison 1 de Pokémon, demandée un matin, ne retarde pas la saison 4, demandée la veille. Une saison que seule une demande de plus de 30 jours nomme compte depuis la plus récente de la série.
 
 S'il y en a, l'assistant cherche un pack de la saison dans Prowlarr, comme pour un pack partiel, mais :
 - sans qualité de référence, et avec pour score de référence le seuil du français du profil : tout pack que Sonarr accepterait vaut mieux que rien, mais les packs français passent d'abord, et les autres sont notés « en VO » ;
-- le titre de série du pack doit être celui de la série, un de ses titres alternatifs pour cette saison, ou celui d'une release déjà prise pour elle. C'est le garde-fou des anthologies.
+- le titre de série du pack doit être celui de la série, un de ses titres alternatifs pour cette saison, ou celui d'une release déjà prise pour elle. C'est le garde-fou des anthologies ;
+- la mieux notée est prise **quel que soit son nombre de sources**. Si elle n'en a aucune, la première qui en a part avec elle, et la première finie gagne ;
+- une release que Sonarr a mise en liste noire pour cette série est écartée.
 
-Les requêtes sont « Titre S01 », pour le titre de la série et ses titres alternatifs valables pour la saison, deux au plus. Avec `IMPORT_ASSIST_SANS_TIRET_DRY_RUN=false`, le premier titre qui lie deux mots d'un tiret est aussi cherché sans lui : « Mushi-Shi » donne aussi « Mushishi S02 ». Les releases de la saison 2 portent ce nom, que Sonarr ne rattache qu'à la saison de scène 1. En simulation, ce que cette requête aurait trouvé de plus est journalisé à part, comme pour la lecture propre.
+Les requêtes sont « Titre S01 », pour le titre de la série et ses titres alternatifs valables pour la saison, deux au plus. Avec `IMPORT_ASSIST_SANS_TIRET_DRY_RUN=false`, le premier titre qui lie deux mots d'un tiret est aussi cherché sans lui : « Mushi-Shi » donne aussi « Mushishi S02 ». Les releases de la saison 2 portent ce nom, que Sonarr ne rattache qu'à la saison de scène 1.
 
-Le pack trouvé ne télécharge que les fichiers des trous, dans la catégorie du client Sonarr de la série. Il est ensuite suivi comme un comblement en VO, jusqu'à l'import, puis la recherche en français.
+Le pack trouvé ne télécharge que les fichiers des trous, dans la catégorie du client Sonarr de la série. Il est ensuite suivi jusqu'à l'import ; un pack en VO est suivi d'une recherche de ses épisodes en français.
+
+**Les épisodes d'un téléchargement mort.** Un téléchargement mort ([la règle 6](#règle-6--téléchargement-mort--plus-aucune-source) dit quand) n'est **ni blacklisté ni retiré**, car un seeder peut revenir. Mais il ne tient plus ses épisodes : ils rejoignent la recherche de leur saison, et une autre version part en parallèle. Jusqu'à la fin de 2026, la règle 6 les cherchait un par un dans Sonarr, et manquait les packs :
+- Grey's Anatomy S04, le 26 décembre 2026 : aucune autre version par épisode, et dans la même minute un pack français à 288 sources par saison ;
+- Vera S14, le 24 décembre : deux épisodes, deux recherches, une version à une source pour l'un et un pack en VO pour l'autre. Un pack français avait les deux.
+
+Seuls comptent les épisodes surveillés et sans fichier : rien n'est cherché pour un upgrade mort. Pour ces épisodes :
+- la série n'a pas besoin d'être demandée dans Seerr, et aucun délai ne s'applique : Sonarr leur avait déjà pris une version. Les épisodes spéciaux et les saisons en cours de diffusion comptent aussi ;
+- s'il n'existe aucun pack français, une release de l'épisode seul convient, en français d'abord. Une autre langue vient en dernier, et un doublage étranger n'est pas une VO. Un pack peut aussi ne pas avoir l'épisode du mort : une release à lui l'apporte ;
+- une nouvelle mort relance la recherche de la saison sans attendre 3 jours ;
+- quand plus de `IMPORT_ASSIST_MORT_ESSAIS` versions d'un épisode sont mortes, la suivante doit avoir des sources.
+
+**La première finie gagne, la meilleure reste attendue.** Un téléchargement mort, ou une version ajoutée par l'assistant et pas encore finie, ne sort de la file que si la bibliothèque a déjà au moins aussi bien pour tous ses épisodes (règle 7). Une VF morte attend donc derrière la VO qui l'a devancée, et la remplacera si sa source revient. Le 21 novembre 2026, celle de StuGo S01E02 avait été retirée parce qu'une VO avait fini avant elle.
 
 Garde-fous :
 - 2 saisons au plus par passage, car chaque recherche interroge tous les indexeurs ;
-- une saison déjà examinée ne l'est de nouveau qu'après 3 jours, une erreur après 24 h ;
-- rien tant qu'un pack ajouté pour la saison, ou qui en apporte des trous, est encore en route ;
-- la même limite que les remplacements : 2 par saison et par semaine ;
-- une vieille série incomplète, non demandée, ne se comble pas d'elle-même.
+- une saison déjà examinée ne l'est de nouveau qu'après 3 jours, sauf nouvelle mort, et une erreur après 24 h ;
+- rien pour un épisode tant qu'une version ajoutée pour lui est encore en route ;
+- pour chaque sorte de version (pack ou épisode seul, en français ou non), au plus 4 `.torrent` lus sans succès ;
+- une vieille série incomplète, non demandée, ne se comble pas d'elle-même : seuls les épisodes d'un téléchargement mort y sont cherchés.
 
 Verdicts :
 - `pack-hole-disk` (trous comblés depuis le disque, voir la lecture propre) ;
-- `pack-hole-fill` (pack pris pour les trous) ;
-- `pack-hole-none` (aucun pack ne les apporte) ;
-- `pack-hole-skip` (limite atteinte, ou aucun client) ;
+- `pack-hole-fill` (une version, ou plusieurs, prises pour les trous) ;
+- `pack-hole-none` (aucune release ne les apporte) ;
+- `pack-hole-skip` (aucun client ne prend la série) ;
 - `pack-hole-error`.
 
 ```
 INFO     [SIMULATION] ✓ [règle 4 · pack incomplet] [sonarr] StuGo S01 : 31 épisode(s) diffusé(s) depuis plus de 24 h, sans fichier ni téléchargement → pris en VO dans StuGo.S01.1080p.HULU.WEB-DL.DD5.1.H.264-BTN (seedpool (API), 4 sources, score -10) : 31 fichier(s) téléchargé(s) sur 40, dans Rays_Le _Chat
+INFO     ✓ [règle 4 · pack incomplet] [sonarr] Vera S14 : 2 épisode(s) diffusé(s) et sans fichier, dont 2 qu'un téléchargement mort devait apporter → pris dans Vera.S14.MULTi.1080p.AMZN.WEB.H264-NoNE (The Old School (API), 2 sources, score 23100) : 2 fichier(s) téléchargé(s) sur 2, dans USERS séries
 ```
 
 ```
@@ -980,7 +995,7 @@ Pour les saisons trouées, la lecture propre :
 
 Au grab et après l'import, un pack partiel est lu de la même façon. Le `.torrent` d'un pack ajouté est lu à l'ajout, et la lecture de chaque vidéo est gardée (`pack_replace.files`). Sonarr importe ce qu'il sait lire ; à la fin du remplacement, les vidéos qu'il ne numérote pas (« Invalid season or episode ») sont importées en lien dur d'après cette lecture.
 
-Elle a son propre interrupteur, `IMPORT_ASSIST_LECTURE_DRY_RUN`, en simulation par défaut. Il suit aussi celui de la règle 4, et celui des saisons trouées pour celles-ci. En simulation, la règle lit comme avant et décide seule. Ce que la lecture propre aurait fait de plus est journalisé à part, en simulation : `pack-hole-disk`, `pack-hole-fill` précédé de « lecture propre : », et « (lecture propre, en simulation : 27/27) » dans le verdict d'un pack partiel.
+Elle a son propre interrupteur, `IMPORT_ASSIST_LECTURE_DRY_RUN`, en simulation par défaut. Il suit aussi celui de la règle 4, et celui des saisons trouées pour celles-ci. En simulation, la règle lit et cherche sans elle. Ce qu'elle aurait importé depuis le disque (`pack-hole-disk`) et lu d'un pack partiel (« lecture propre, en simulation : 27/27 ») est journalisé.
 
 ```
 INFO     [SIMULATION] ✓ [règle 4 · pack incomplet] [sonarr] Blood Reign: Curse of the Yoma S01 : 2 épisode(s) diffusé(s) depuis plus de 24 h, sans fichier ni téléchargement → 2 comblé(s) depuis le disque, sans téléchargement : 2 vidéo(s) de « [Kuraze] Blood Reign - Curse of the Yoma (DVD H264 Hi10p AC3) », importée(s) en lien dur
@@ -1018,9 +1033,9 @@ INFO     [SIMULATION] ✓ [règle 1 · débloquer la file] [sonarr] Monster.The.
 
 ### Règle 6 · téléchargement mort : plus aucune source
 
-Un torrent sans source reste dans la file de Sonarr ou de Radarr indéfiniment. Aucun des deux ne le remplace, et la demande attend, parfois des mois.
+Un torrent sans source reste dans la file de Sonarr ou de Radarr indéfiniment. Aucun des deux ne le remplace, et la demande attend, parfois des mois. La règle 6 cherche une autre version d'un film. Celle des épisodes d'une série est cherchée par saison, par la [règle 4](#règle-4--pack-incomplet--pack-de-saison-partiel) (saisons trouées).
 
-**Quand un téléchargement est-il mort ?** À chaque passage, l'assistant regarde les téléchargements en cours des files. Un téléchargement est mort quand, depuis `IMPORT_ASSIST_MORT_JOURS` jours (3 par défaut), il n'a rien reçu, sans aucune source connectée et sans débit. Ne comptent pas :
+**Quand un téléchargement est-il mort ?** La réponse est la même pour les deux règles. À chaque passage, l'assistant regarde les téléchargements en cours des files. Un téléchargement est mort quand, depuis `IMPORT_ASSIST_MORT_JOURS` jours (3 par défaut), il n'a rien reçu, sans aucune source connectée et sans débit. Ne comptent pas :
 - un torrent fini ;
 - un torrent qui attend son tour, se vérifie ou se déplace ;
 - un torrent dont les fichiers ont disparu, qui est un autre problème ;
@@ -1028,32 +1043,27 @@ Un torrent sans source reste dans la file de Sonarr ou de Radarr indéfiniment. 
 
 Un torrent mis en pause à la main compte aussi : s'il ne reçoit plus rien, il bloque la demande comme les autres.
 
-**Un mort-né n'attend pas 3 jours.** Un torrent qui n'a jamais rien reçu depuis son ajout, et dont aucune copie complète n'a jamais été vue, est jugé mort au bout de `IMPORT_ASSIST_MORT_JAMAIS_HEURES` (12 h par défaut). C'est le cas d'une release grabbée sans aucun seeder, comme les épisodes FW de StuGo sur TR4KER, ou d'un magnet dont les métadonnées n'arrivent jamais. Ce délai court a sa propre simulation, `IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN`. Tant qu'il simule, rien de ce qui en découle n'agit, règle 7 comprise. Passé `IMPORT_ASSIST_MORT_JOURS`, le torrent suit la règle comme les autres.
+**Un mort-né n'attend pas 3 jours.** Un torrent qui n'a jamais rien reçu depuis son ajout, et dont aucune copie complète n'a jamais été vue, est jugé mort au bout de `IMPORT_ASSIST_MORT_JAMAIS_HEURES` (12 h par défaut). C'est le cas d'une release grabbée sans aucun seeder, comme les épisodes FW de StuGo sur TR4KER, ou d'un magnet dont les métadonnées n'arrivent jamais. Ce délai court a sa propre simulation, `IMPORT_ASSIST_MORT_JAMAIS_DRY_RUN`. Tant qu'il simule, rien de ce qui en découle n'agit, règle 7 comprise. Passé `IMPORT_ASSIST_MORT_JOURS`, le torrent est traité comme les autres.
+
+La suite ne vaut que pour les films.
 
 **Rien à remplacer.** Si le fichier en place vaut déjà au moins la release morte, aucune recherche n'a lieu : la règle 7 retire le téléchargement (voir plus bas). Cela ne vaut qu'avant le début d'une course.
 
-**Seulement pour une demande qui attend.** Une course sert un film, ou au moins un épisode, surveillé et sans fichier. Sinon, aucune recherche n'a lieu, et le verdict `dead-wait` en donne la raison :
-- un épisode non surveillé, comme ceux d'une saison où un alias a rangé les releases d'une autre série ;
-- un film ou une série non surveillés ;
-- un fichier déjà en place : la release morte n'était qu'un upgrade.
-
-Une course déjà lancée est alors close, et ses téléchargements sont jugés un par un. Le 2026-11-24, des épisodes de Pokémon Horizons, rangés par Sonarr dans la saison 20 non surveillée, avaient lancé 28 courses, et autant de prises mortes.
+**Seulement pour une demande qui attend.** Une course sert un film surveillé et sans fichier. Sinon, aucune recherche n'a lieu, et le verdict `dead-wait` en donne la raison : un film non surveillé, ou un fichier déjà en place, que la release morte ne faisait qu'améliorer. Une course déjà lancée est alors close, et ses téléchargements sont jugés un par un.
 
 **La course.** Sinon, le téléchargement mort n'est **ni blacklisté ni retiré**, car un seeder peut revenir, même après des mois. L'assistant lance une course :
 1. **Le choix de l'autre version.**
-   - Sonarr ou Radarr cherche les autres versions du même film, ou des mêmes épisodes. L'assistant prend la meilleure dans leur propre ordre de préférence : qualité, score de formats, langue.
+   - Radarr cherche les autres versions du même film. L'assistant prend la meilleure dans son propre ordre de préférence : qualité, score de formats, langue.
    - Elle est prise **quel que soit son nombre de sources**.
    - Les seuls refus passés outre sont « la place est prise dans la file », justement par le téléchargement mort, et « pas assez de sources ».
-   - La release déjà prise est écartée. Le nom du torrent ne permet pas de la reconnaître : `Parking.mkv` dans qBittorrent, `Parking (2008) Chung Mong-Hong DVDRip…` chez l'indexeur. L'assistant lit donc dans l'historique de l'*arr ce qui a été noté à la prise : le guid de la release, et son titre sur cet indexeur. La même release sur un autre tracker reste une vraie alternative : c'est un autre torrent, avec d'autres sources.
+   - La release déjà prise est écartée. Le nom du torrent ne permet pas de la reconnaître : `Parking.mkv` dans qBittorrent, `Parking (2008) Chung Mong-Hong DVDRip…` chez l'indexeur. L'assistant lit donc dans l'historique de Radarr ce qui a été noté à la prise : le guid de la release, et son titre sur cet indexeur. La même release sur un autre tracker reste une vraie alternative : c'est un autre torrent, avec d'autres sources.
    - Une version que qBittorrent a déjà est écartée, quand l'indexeur donne son hash.
-   - Le grab se fait comme un « télécharger quand même » dans l'*arr, en un seul appel. S'il est refusé, par exemple par qBittorrent pour un torrent qu'il a déjà, un avertissement le signale et la version compte comme un essai. La suivante attend la période suivante.
+   - Le grab se fait comme un « télécharger quand même » dans Radarr, en un seul appel. S'il est refusé, par exemple par qBittorrent pour un torrent qu'il a déjà, un avertissement le signale et la version compte comme un essai. La suivante attend la période suivante.
 2. **Le premier téléchargement fini et importé gagne**, l'original compris si son seeder revient. Les autres versions sortent alors de la file, sans blacklist, et partent en corbeille, arrêtées. Un torrent privé déjà entamé reste en route, et une version finie continue de seeder.
 3. Si toutes les versions de la course meurent à leur tour, la suivante est prise, une par période de `IMPORT_ASSIST_MORT_JOURS`, jusqu'à `IMPORT_ASSIST_MORT_ESSAIS` versions (5 par défaut), prises refusées comprises. Ensuite, on attend que l'une reparte.
 4. Sans autre version, l'original reste seul et en route. Une nouvelle recherche a lieu au plus une fois par période.
 
-Si une version finie n'est pas importée, parce que l'*arr la bloque dans sa file, un avertissement le signale, et l'import reste à faire à la main. Les autres versions continuent.
-
-Pour une série, une autre version doit couvrir tous les épisodes du téléchargement mort : un pack ou un multi-épisodes. La recherche se fait sur le premier de ces épisodes.
+Si une version finie n'est pas importée, parce que Radarr la bloque dans sa file, un avertissement le signale, et l'import reste à faire à la main. Les autres versions continuent.
 
 Garde-fous : au plus 5 recherches par passage, les téléchargements les plus anciens d'abord. Une course qui a épuisé ses essais ne cherche plus, et ne prend pas de place. Une erreur, par exemple une recherche qui échoue, est journalisée : le nouvel essai attend 24 h. Rien n'est supprimé.
 
@@ -1078,14 +1088,14 @@ Un téléchargement fini que l'*arr n'importera jamais, parce que la bibliothèq
 1. **l'*arr a refusé chacune de ses vidéos** parce qu'elle n'améliore pas le fichier en place (« Not an upgrade », « Not a Custom Format upgrade », « Not a quality revision upgrade »). La file donne une entrée de statut par fichier, ou une seule au nom du téléchargement pour une vidéo unique, alors laissée en `importPending` avec un avertissement. Les échantillons refusés comme tels ne comptent pas. C'est le cas de Veronica Mars SN2P : un pack à 150, contre 160 à 235 pour les 72 épisodes en place. C'est aussi le cas de la SUPPLY de Resident Evil (2026) : une vidéo à 151, contre 231 en place ;
 2. **un téléchargement bloqué « matched by ID »** (règle 2), quand l'*arr ne prendrait pas la release pour un upgrade. Il suit sa propre règle, d'après le profil : les qualités d'un groupe partagent son rang. Le fichier en place reste si les upgrades sont désactivés, s'il atteint le seuil du profil (rang et score), si sa qualité est de rang supérieur, ou si, à rang égal, la release n'apporte pas l'écart minimal de score du profil. Pour une série, chaque épisode du téléchargement doit avoir un tel fichier. C'est le cas de la KyoGo de Resident Evil (2026) : WEBDL-1080p à 51, contre la kazui MULTi en place, WEBDL-1080p à 171. La release est notée avec son indexeur et sa taille : une MULTi de tracker français bloquée devant une VOSTFR à 51 vaut 151 pour Radarr, et non 30, et c'est un upgrade.
 
-La règle 6 lui confie aussi **un téléchargement mort**, avant le début d'une course, quand l'*arr ne le prendrait pas pour un upgrade, selon la même règle. C'est le cas de Ranma ½, épisodes 15 à 21 : une release italienne que Sonarr ne sait pas lire (Unknown, -20), contre une VF au seuil du profil, que rien ne remplacera plus.
+Les règles 4 et 6 lui confient aussi **un téléchargement mort**, quand l'*arr ne le prendrait pas pour un upgrade, selon la même règle ; pour un film, avant le début d'une course. C'est le cas de Ranma ½, épisodes 15 à 21 : une release italienne que Sonarr ne sait pas lire (Unknown, -20), contre une VF au seuil du profil, que rien ne remplacera plus. De même pour une version que la règle 4 a ajoutée et qui n'est pas finie, quand une autre l'a devancée.
 
 **Pas de preuve, pas de geste.** L'*arr juge une release sur un nom, et ce nom change en route : le titre du tracker à la prise, avec les langues de son indexeur ; celui du torrent dans la file ; celui que la règle 2 lui referait. Le 14 décembre 2026, la seule VF de « L'autre monde » (Now and Then, Here and There) a été jetée ainsi. Sonarr l'avait notée 1710 à la prise, contre 80 pour les épisodes japonais en place. Mais la règle l'a jugée sur le nom interne du torrent, « L'autre monde S01 intégrale-NoTag », qui ne dit ni la langue ni la qualité : Unknown, -20. Un téléchargement n'est donc retiré que sur preuve :
-- **la comparaison part de la prise**, notée dans l'historique de l'*arr. Chaque jugement qu'il a rendu sur la release, à la prise puis dans sa file, et celui du nom refait, doit la donner perdante face à chaque fichier en place. L'un d'eux au moins doit porter sur une qualité connue, sauf si plus rien ne peut remplacer le fichier : seuil du profil atteint, ou upgrades désactivés ;
-- **sans prise dans l'historique, ou si les jugements divergent, rien n'est jeté**. Le téléchargement suit son cours : renommé (règle 2), il est importé par l'*arr, ou refusé une fois son audio lu ; mort (règle 6), il attend ;
+- **la comparaison part de la prise**, notée dans l'historique de l'*arr, ou par la règle 4 pour une version qu'elle a ajoutée. Chaque jugement qu'il a rendu sur la release, à la prise puis dans sa file, et celui du nom refait, doit la donner perdante face à chaque fichier en place. L'un d'eux au moins doit porter sur une qualité connue, sauf si plus rien ne peut remplacer le fichier : seuil du profil atteint, ou upgrades désactivés ;
+- **sans prise dans l'historique, ou si les jugements divergent, rien n'est jeté**. Le téléchargement suit son cours : renommé (règle 2), il est importé par l'*arr, ou refusé une fois son audio lu ; mort, il attend ;
 - **le refus de l'*arr à l'import vaut preuve**, car il lit alors la langue des pistes audio. Dragon Ball Super Beerus, le 24 décembre 2026 : annoncé en français, il avait huit pistes audio, aucune en français. Deux exceptions, quand un fichier en place n'a pas le français que la prise annonçait : les sous-titres, que l'*arr ne lit pas (une VOSTFR dont les fichiers ne portent pas la marque passe pour une VO), et des pistes audio sans langue, pour lesquelles il se rabat sur les noms, puis sur la langue originale. Le téléchargement reste alors dans la file, à voir à la main, avec le verdict `ignored`.
 
-Le téléchargement inutile sort de la file **sans blacklist** : l'*arr ne le reprendra pas, puisqu'il n'est pas un upgrade. Le torrent part en corbeille, où **il continue de seeder**. Un téléchargement mort y est arrêté, puisqu'il n'a rien à seeder, sauf un torrent privé déjà entamé. Rien n'est supprimé. Verdict : `useless`.
+Le téléchargement inutile sort de la file **sans blacklist** : l'*arr ne le reprendra pas, puisqu'il n'est pas un upgrade. Le torrent part en corbeille, où **il continue de seeder**. Un téléchargement mort y est arrêté, puisqu'il n'a rien à seeder, sauf un torrent privé déjà entamé : il partage ce qu'il a reçu, sans télécharger le reste. Rien n'est supprimé. Verdict : `useless`.
 
 Une vidéo unique refusée pour un autre motif, ou un dossier sans rien à importer, n'est jamais touché : l'assistant journalise le motif de l'*arr, une fois par jour, avec le verdict `ignored`. Seule exception, la release piégée, plus bas.
 
@@ -1166,7 +1176,7 @@ Un instantané est calculé deux minutes après le démarrage, puis toutes les 3
 | Groupe | État | Ce que cela veut dire |
 |---|---|---|
 | À regarder | bloquée à l'import | un téléchargement fini que l'*arr n'importe pas (même définition que la règle 1) |
-| | téléchargement mort | plus rien ne vient (même définition que la règle 6, mort-nés compris) |
+| | téléchargement mort | plus rien ne vient (même définition que la règle 6, mort-nés compris), et aucune autre version n'est en route |
 | | introuvable | sortie, surveillée, mais rien en file depuis plus de 24 h : aucune release acceptée |
 | En attente normale | à approuver | pas encore approuvée dans Seerr |
 | | pas encore sortie | pas encore sortie en vidéo, avec les dates connues de Radarr, ou aucun épisode diffusé |
@@ -1263,14 +1273,14 @@ docker logs cleanup-linker -f
 
 `/stats` renvoie `total_rows`, `total_paths`, `linked_to_torrent`, `unique_inodes`, `arr_managed_torrents`, `cleanup_log_entries`, `jellyfin_enabled`, `jellyfin_indexed_paths` et `last_sync`.
 
-**Un passage long.** gunicorn interrompt toute requête au bout de 120 s. Or un passage qui cherche une autre version (règle 6) ou un pack complet (règle 4) peut durer plusieurs minutes : une recherche Sonarr d'anime interroge chaque indexeur épisode par épisode. Pour un passage réel unique, on passe alors par le conteneur, en surchargeant au besoin l'interrupteur d'une règle :
+**Un passage long.** gunicorn interrompt toute requête au bout de 120 s. Or un passage qui cherche un pack complet ou une autre version (règles 4 et 6) peut durer plusieurs minutes, car chaque recherche interroge tous les indexeurs. Pour un passage réel unique, on passe alors par le conteneur, en surchargeant au besoin l'interrupteur d'une règle :
 
 ```bash
 docker exec -e IMPORT_ASSIST_NOM_DRY_RUN=false cleanup-linker \
   python -c "import app; app.run_import_assist(source='passage manuel')"
 ```
 
-**Les tests.** Le dossier `tests/` vérifie l'identité confirmée (règle 2), la release piégée (règle 7) et les mort-nés (règle 6), avec des noms de releases réels. Il vérifie aussi la porte Jellyfin, avec de vrais fichiers et de vrais hardlinks dans un dossier jetable : doublon retiré (le cas Westworld), copie gérée des deux côtés, film de la bibliothèque « Films », déplacement connu ou non de l'index. Et la sync, de la même façon : montage `/data/Media` perdu, qBittorrent vide, doublons sans torrent, reprise après un échec, garde-fou de `/cleanup`. Et la corbeille, avec un faux qBittorrent qui répond comme la version 5.2 : dossiers jumeaux, torrent de corbeille déjà présent, repris même quand il ne liste qu'un fichier, refus de qBittorrent, place prise dans la corbeille, erreur au milieu du geste. Et `/restore` : torrent de corbeille, vrai torrent sans catégorie d'origine, vrai torrent avec catégorie. Et les saisons trouées, sur le cas StuGo : trous comptés, délais, simulation, garde-fou des anthologies, client de la série. Et le cas Pokémon : version Netflix laissée telle quelle faute d'identité confirmée, pack importé en partie gardé dans la file, titres admis par la règle 4 (Monster et Pokémon Horizons toujours écartés), requêtes de pack, saison tenue par un magnet mort, demandes par saison. Et la règle 6 : une course seulement pour un film ou un épisode surveillé et sans fichier, une course close quand plus rien ne l'attend, et la version en plus d'une course morte qui ne tient pas ses épisodes (Mushi-Shi). Et la preuve qu'un téléchargement est inutile : les retraits de novembre et décembre 2026 rejoués (L'autre monde gardé et renommé, une fausse VF écartée), les jugements d'une release qui divergent, le français que l'*arr n'a pas pu lire, une VF remplacée par une VO. Et le contrôle des prises : l'intégrale de Pokémon prise pour un épisode, une saison réduite aux épisodes utiles, une collection où Radarr importerait un autre film, Ray.2004 pris pour Ray Gunn, magnet sans métadonnées, passage horaire. Et sa langue réelle : les épisodes d'Orb et le Remux de Cure, déjà sous-titrés en français, une VF cachée dans les pistes, le profil 4K, une prise choisie à la main, un historique introuvable, la simulation. Et l'état du flux : états des demandes et des téléchargements, instantané complet contre de faux services, service en panne, journal jour par jour, page et route. Et les alertes : les cas de novembre et décembre 2026 qui auraient dû prévenir (L'autre monde, Monster, Batman, Grey's Anatomy, Vera, Yona, les indexeurs), et ceux qui ne doivent rien dire (Beerus, Solo Leveling, Clayface, Megalobox). Et les logs : un fichier par jour écrit par trois processus à la fois, la rétention, le démarrage du service. Et la lecture propre, sur les demandes du 2 décembre 2026 : Sword for Truth renommé, numéros lus dans les noms de vidéos, les deux Rurouni Kenshin départagés par le titre de l'épisode, Ninja Resurrection pris sous un nom refait, Blood Reign comblé depuis le disque, pack de deux saisons, import d'après la lecture gardée, simulation de chacun. Les tests de bout en bout passent par le vrai code, avec de faux Sonarr, Radarr et qBittorrent : aucun appel réseau, une base SQLite jetable. GitHub les lance avant de construire chaque image. Ils se lancent sous Linux, comme sur GitHub : sous Windows, passer par WSL.
+**Les tests.** Le dossier `tests/` vérifie l'identité confirmée (règle 2), la release piégée (règle 7) et les mort-nés (règle 6), avec des noms de releases réels. Il vérifie aussi la porte Jellyfin, avec de vrais fichiers et de vrais hardlinks dans un dossier jetable : doublon retiré (le cas Westworld), copie gérée des deux côtés, film de la bibliothèque « Films », déplacement connu ou non de l'index. Et la sync, de la même façon : montage `/data/Media` perdu, qBittorrent vide, doublons sans torrent, reprise après un échec, garde-fou de `/cleanup`. Et la corbeille, avec un faux qBittorrent qui répond comme la version 5.2 : dossiers jumeaux, torrent de corbeille déjà présent, repris même quand il ne liste qu'un fichier, refus de qBittorrent, place prise dans la corbeille, erreur au milieu du geste. Et `/restore` : torrent de corbeille, vrai torrent sans catégorie d'origine, vrai torrent avec catégorie. Et les saisons trouées, sur le cas StuGo : trous comptés, délais, simulation, garde-fou des anthologies, client de la série. Et le cas Pokémon : version Netflix laissée telle quelle faute d'identité confirmée, pack importé en partie gardé dans la file, titres admis par la règle 4 (Monster et Pokémon Horizons toujours écartés), requêtes de pack, saison tenue par un magnet mort, demandes par saison. Et la règle 6 : une course seulement pour un film surveillé et sans fichier, close quand plus rien ne l'attend. Et les épisodes d'un téléchargement mort, sur les cas de novembre et décembre 2026 : Vera et Grey's Anatomy en un seul pack, StuGo et Slime dont la VF reste attendue, Mushi-Shi et ses deux packs morts, versions sans source, doublages étrangers, liste noire, épisodes spéciaux. Et la preuve qu'un téléchargement est inutile : les retraits de novembre et décembre 2026 rejoués (L'autre monde gardé et renommé, une fausse VF écartée), les jugements d'une release qui divergent, le français que l'*arr n'a pas pu lire, une VF remplacée par une VO. Et le contrôle des prises : l'intégrale de Pokémon prise pour un épisode, une saison réduite aux épisodes utiles, une collection où Radarr importerait un autre film, Ray.2004 pris pour Ray Gunn, magnet sans métadonnées, passage horaire. Et sa langue réelle : les épisodes d'Orb et le Remux de Cure, déjà sous-titrés en français, une VF cachée dans les pistes, le profil 4K, une prise choisie à la main, un historique introuvable, la simulation. Et l'état du flux : états des demandes et des téléchargements, instantané complet contre de faux services, service en panne, journal jour par jour, page et route. Et les alertes : les cas de novembre et décembre 2026 qui auraient dû prévenir (L'autre monde, Monster, Batman, Grey's Anatomy, Vera, Yona, les indexeurs), et ceux qui ne doivent rien dire (Beerus, Solo Leveling, Clayface, Megalobox). Et les logs : un fichier par jour écrit par trois processus à la fois, la rétention, le démarrage du service. Et la lecture propre, sur les demandes du 2 décembre 2026 : Sword for Truth renommé, numéros lus dans les noms de vidéos, les deux Rurouni Kenshin départagés par le titre de l'épisode, Ninja Resurrection pris sous un nom refait, Blood Reign comblé depuis le disque, pack de deux saisons, import d'après la lecture gardée, simulation de chacun. Les tests de bout en bout passent par le vrai code, avec de faux Sonarr, Radarr et qBittorrent : aucun appel réseau, une base SQLite jetable. GitHub les lance avant de construire chaque image. Ils se lancent sous Linux, comme sur GitHub : sous Windows, passer par WSL.
 
 ```bash
 pip install -r requirements.txt pytest
@@ -1351,8 +1361,8 @@ Toutes les routes, sauf `/health`, demandent le token, en paramètre `token` ou 
 | `cleanup_log` | Les moves vers la corbeille : hash, nom, catégorie d'origine, source, date |
 | `sync_log` | Les syncs : début, fin, statut (`success`, `failed`, `refused`), lignes avant et après, torrents, durée |
 | `assist_log` | Les verdicts de l'assistant : téléchargement, *arr, titre, décision, détails, simulation ou non, règle, date |
-| `pack_replace` | Les remplacements de packs de la règle 4, avec la lecture de chaque vidéo du pack ajouté (`files` : chemin dans le `.torrent` → épisodes) |
-| `dead_race` | Les courses de versions de la règle 6 : original, versions essayées, torrents de la course, dernière tentative |
+| `pack_replace` | Les remplacements de packs de la règle 4, avec la lecture de chaque vidéo du pack ajouté (`files` : chemin dans le `.torrent` → épisodes), et ce que Sonarr pensait de la release à l'ajout (`jugement`) |
+| `dead_race` | Les courses de versions de la règle 6, pour les films : original, versions essayées, torrents de la course, dernière tentative |
 | `etat_log` | Le résumé de chaque instantané de l'état du flux : demandes à regarder, files, corbeille, fantômes, date |
 | `corbeille_log` | Les décisions de la corbeille globale : source, geste, chemins, simulation ou non, résumé, détail, torrents déplacés par l'ancien geste, date |
 
@@ -1403,6 +1413,12 @@ La suppression ne déplace alors rien, et le torrent devenu orphelin attend le p
 - Sans année ni date, un remake et l'original ne se distinguent que par leurs épisodes : la release reste ambiguë.
 - Un homonyme récent à la date de publication compte, même resté presque inconnu : ses releases viennent avant ses votes. Deux séries « What If » de 2021, presque sans vote, rendent ambiguës les saisons de What If…? publiées dans les trois années qui ont suivi.
 - Les numéros des vidéos nommées « Titre.07 » ne sont pas lus, comme pour la lecture propre : un nombre après un point ressemble à « DDP5.1 ». L'intégrale de Hikaru no Go (1 à 75) reste ainsi ambiguë face à la série chinoise de 2020 (36 épisodes).
+
+**Saisons trouées : ce qu'elles ne voient pas.**
+- Une release sans lien `.torrent` : un magnet n'a pas de liste de fichiers à lire avant d'être ajouté.
+- Les profils de release de Sonarr (mots interdits ou exigés). Le garde-fou des titres et le détrompeur couvrent les cas pour lesquels ils ont été créés.
+- Un épisode que Sonarr a déjà en file : tant qu'une version y est, même morte, il refuse lui-même celles qui ne sont pas meilleures. La règle passe outre, pas lui.
+- Un pack en français dont Sonarr ne sait pas lire les noms, fini après une VO qui a comblé les mêmes trous : il est rangé comme terminé sans avoir remplacé la VO. Le cas ne s'est pas présenté.
 
 **Lecture propre : ce qu'elle ne lit pas.**
 - Un magnet : sa liste de fichiers n'est connue qu'une fois ajouté. RuTracker n'a que des magnets, comme pour Hakkenden.

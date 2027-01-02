@@ -5,23 +5,12 @@ anglais et hongrois.
 """
 # ruff: noqa: F811  (stugo : fixture importée de test_trous)
 import pytest
-import requests
 from faux import faux_arr
 from test_trous import TROUS, contexte, il_y_a, journal, remplacements, stugo  # noqa: F401  (stugo : fixture)
 
 import app
 
 TVDB = 454056
-
-
-@pytest.fixture(autouse=True)
-def seerr_injoignable(monkeypatch):
-    """Le détrompeur ne sort pas sur le réseau : Seerr ne répond pas, tout de suite (il juge « inconnu »)."""
-    def panne(*args, **kwargs):
-        raise requests.ConnectionError("Seerr injoignable")
-
-    monkeypatch.setattr(app, "_seerr_search", panne)
-    monkeypatch.setattr(app, "_seerr_get", panne)
 
 
 def decisions():
@@ -85,7 +74,7 @@ def deux_saisons(stugo, saison1_il_y_a=2 * 86400):
 def noter_les_examens(monkeypatch):
     examens = []
 
-    def examen(url, cle, serie, saison, episodes, trous, file, clients, dry, ctx, autres):
+    def examen(url, cle, serie, saison, episodes, trous, file, clients, dry, ctx, autres, **morts):
         examens.append((saison, dry, set(trous), set(autres)))
         return {"episodes": [], "decision": "pack-hole-none"}
 
@@ -173,13 +162,11 @@ def stu_go(stugo, monkeypatch):
         list(stugo["packs"]) if requete.lower().startswith("stugo") else []))
 
 
-def test_en_simulation_la_requete_sans_tiret_est_journalisee_a_part(stugo, monkeypatch):
+def test_en_simulation_la_requete_sans_tiret_n_est_pas_faite(stugo, monkeypatch):
     stu_go(stugo, monkeypatch)
     verdicts, _ = app.run_season_holes(contexte())
     assert verdicts[0]["decision"] == "pack-hole-none" and stugo["ajouts"] == []
-    assert decisions() == [("pack-hole-fill", 1), ("pack-hole-none", 0)]
-    assert journal()[0]["details"].startswith("lecture propre et requête sans tiret : ")
-    assert stugo["recherches"] == ["Stu Go S01", "Stugo S01"]
+    assert stugo["recherches"] == ["Stu Go S01"]
 
 
 def test_la_requete_sans_tiret_active_comble(stugo, monkeypatch):

@@ -115,7 +115,8 @@ def candidat(prowlarr, serie, partiel, complet):
     profil = app._quality_profile("u", "k", 7)
     ref = app._release_ref("u", "k", partiel, profil)
     episodes = [{"id": 3000 + n, "seasonNumber": 1, "episodeNumber": n} for n in range(1, 4)]
-    return app._pack_candidate("u", "k", serie, 1, episodes, {3001, 3002, 3003}, ref, profil, set())
+    cands, ecartes = app._pack_candidates("u", "k", serie, 1, episodes, {3001, 3002, 3003}, ref, profil, set())
+    return next(iter(cands), None), ecartes
 
 
 def test_titre_du_partiel_inconnu_de_sonarr_les_siens_sont_admis(prowlarr):

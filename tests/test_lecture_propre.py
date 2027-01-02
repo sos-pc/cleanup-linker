@@ -11,6 +11,7 @@ import time
 from contextlib import contextmanager
 
 import pytest
+import requests
 from faux import FauxQbit, faux_arr
 
 import app
@@ -420,13 +421,9 @@ def oav(monkeypatch, caplog):
     qb = FauxQbit()
     etat["qbit"] = qb
 
-    def series(kwargs):
-        if (kwargs.get("params") or {}).get("tvdbId"):
-            return [dict(etat["serie"], added=il_y_a(2 * 86400))]
-        return [etat["serie"]] + etat["autres_series"]
-
     routes = {
-        ("GET", "series"): series,
+        ("GET", "series"): lambda kw: [dict(etat["serie"], tvdbId=1, added=il_y_a(2 * 86400))] + etat["autres_series"],
+        ("GET", "blocklist"): {"records": []},
         ("GET", "episode"): lambda kw: etat["episodes"],
         ("GET", "queue/details"): [],
         ("GET", "queue"): lambda kw: {"records": etat["file_sonarr"] if kw["params"]["page"] == 1 else [],
@@ -443,6 +440,9 @@ def oav(monkeypatch, caplog):
     def session():
         yield qb
 
+    def panne(*args, **kwargs):
+        raise requests.ConnectionError("Seerr injoignable")
+
     for nom, valeur in {"SONARR_URL": "http://sonarr.invalid", "SONARR_API_KEY": "tests",
                         "SEERR_URL": "http://seerr.invalid", "SEERR_API_KEY": "tests",
                         "PROWLARR_URL": "http://prowlarr.invalid", "PROWLARR_API_KEY": "tests",
@@ -453,6 +453,7 @@ def oav(monkeypatch, caplog):
     monkeypatch.setattr(app, "_seerr_tv_requests", lambda depuis: [
         {"media": {"tvdbId": 1, "tmdbId": 1}, "createdAt": il_y_a(2 * 86400)}])
     monkeypatch.setattr(app, "_seerr_get", lambda route, **params: {})
+    monkeypatch.setattr(app, "_seerr_search", panne)  # le détrompeur juge « inconnu », tout de suite
     monkeypatch.setattr(app, "_prowlarr_search", lambda requete: etat["recherches"].append(requete)
                         or list(etat["prowlarr"].get(requete, [])))
     monkeypatch.setattr(app, "_fetch_torrent", lambda lien: etat["torrents"][lien])
@@ -527,10 +528,7 @@ def test_ninja_en_simulation_la_recherche_habituelle_decide(oav, monkeypatch):
     verdicts, _ = app.run_season_holes(contexte(oav))
     assert verdicts[0]["decision"] == "pack-hole-none"
     assert oav["ajouts"] == [] and remplacements() == []
-    # Ce que la lecture propre aurait pris, journalisé à part, en simulation.
-    assert [(j["decision"], j["dry_run"]) for j in journal()] == [("pack-hole-fill", 1), ("pack-hole-none", 0)]
-    assert journal()[0]["details"].startswith("lecture propre : ")
-    assert oav["recherches"] == ["Ninja Resurrection S01", "Ninja Resurrection"]
+    assert oav["recherches"] == ["Ninja Resurrection S01"]
 
 
 def test_pas_de_titre_seul_quand_la_saison_est_trouvee(oav):
@@ -768,7 +766,7 @@ def test_pack_finish_importe_d_apres_la_lecture_du_pack(monkeypatch, tmp_path):
         (str(racine / FANSUB[1]), [5182], nouveau.upper(), "singleEpisode")]
 
 
-def test_migration_ajoute_la_colonne_files(monkeypatch, tmp_path):
+def test_migration_ajoute_les_colonnes_du_pack(monkeypatch, tmp_path):
     base = tmp_path / "ancienne.sqlite"
     conn = sqlite3.connect(base)
     conn.execute("CREATE TABLE pack_replace (id INTEGER PRIMARY KEY AUTOINCREMENT, series_id INTEGER NOT NULL, "
@@ -782,6 +780,6 @@ def test_migration_ajoute_la_colonne_files(monkeypatch, tmp_path):
     app.init_db()
     conn = sqlite3.connect(base)
     colonnes = [r[1] for r in conn.execute("PRAGMA table_info(pack_replace)")]
-    ligne = conn.execute("SELECT stage, episodes, files FROM pack_replace").fetchone()
+    ligne = conn.execute("SELECT stage, episodes, files, jugement FROM pack_replace").fetchone()
     conn.close()
-    assert "files" in colonnes and ligne == ("vo", "[1]", None)
+    assert {"files", "jugement"} <= set(colonnes) and ligne == ("vo", "[1]", None, None)
