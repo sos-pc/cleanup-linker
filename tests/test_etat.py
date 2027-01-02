@@ -109,6 +109,9 @@ def test_etat_serie():
     par = {41: [{"etat": "mort"}], 42: [{"etat": "bloqué"}]}
     assert juge(stugo, par) == ("bloquée à l'import", "40/46 épisodes ; manquants : 1 bloqué(s) à l'import, 1 mort(s), 4 sans téléchargement")
     assert juge(stugo, {41: [{"etat": "mort"}]})[0] == "téléchargement mort"
+    # Un mort dont une autre version arrive n'est plus un problème ; si elle meurt aussi, si.
+    assert juge([_ep(1, False)], {1: [{"etat": "mort"}, {"etat": "en cours"}]}) == ("en cours", "0/1 épisodes ; manquants : 1 en cours")
+    assert juge([_ep(1, False)], {1: [{"etat": "mort"}, {"etat": "mort"}]})[0] == "téléchargement mort"
     # Doctor Who S4 : supprimée après coup, épisodes dé-surveillés par Sonarr
     assert juge([_ep(1, False, surveille=False), _ep(2, False, surveille=False)]) == \
         ("non suivie", "0/2 épisodes ; manquants : 2 non surveillé(s) (souvent après une suppression)")

@@ -492,32 +492,31 @@ def test_parties_d_un_film(seerr):
 # ── Les règles ───────────────────────────────────────────────────────────────
 
 
-# Une version du remake, puis une version de la série de 1996, publiée avant le remake.
-KENSHIN_VERSIONS = [{"title": "Rurouni.Kenshin.2023.S01E05.MULTi.1080p", "publishDate": "2024-03-01T00:00:00Z"},
-                    {"title": "Rurouni.Kenshin.S01E05.FRENCH.DVDRip", "publishDate": "2010-02-01T00:00:00Z"}]
+# Une version du film de 1975, puis une du film demandé.
+BUG_VERSIONS = [{"title": "Bug.1975.1080p.BluRay"}, {"title": "Bug.2006.FRENCH.DVDRip"}]
 
 
 def test_regle6_prend_la_premiere_version_du_media(seerr, monkeypatch):
-    seerr["resultats"], seerr["fiches"] = KENSHIN, KENSHIN_FICHES
+    seerr["resultats"] = BUGS
     monkeypatch.setattr(app, "IMPORT_ASSIST_DETROMPEUR_DRY_RUN", False)
-    monkeypatch.setattr(app, "_arr_request", faux_arr({("GET", "series/507"): KENSHIN_1996, ("GET", "episode"): []}, []))
-    alt, _ = app._race_choice("sonarr", "u", "k", 507, KENSHIN_VERSIONS, {}, "a" * 40, "Rurouni Kenshin S01E05")
-    assert alt is KENSHIN_VERSIONS[1]
-    alt, refus = app._race_choice("sonarr", "u", "k", 507, KENSHIN_VERSIONS[:1], {}, "a" * 40, "Rurouni Kenshin S01E05")
+    monkeypatch.setattr(app, "_arr_request", faux_arr({("GET", "movie/90"): BUG}, []))
+    alt, _ = app._race_choice("u", "k", 90, BUG_VERSIONS, {}, "a" * 40, "Bug 2006")
+    assert alt is BUG_VERSIONS[1]
+    alt, refus = app._race_choice("u", "k", 90, BUG_VERSIONS[:1], {}, "a" * 40, "Bug 2006")
     assert alt is None
-    assert "2023" in refus
+    assert "1975" in refus
 
 
 def test_regle6_en_simulation(seerr, monkeypatch):
     """En simulation, la course prend la version de l'*arr, et ce que le détrompeur aurait fait est noté."""
-    seerr["resultats"], seerr["fiches"] = KENSHIN, KENSHIN_FICHES
-    monkeypatch.setattr(app, "_arr_request", faux_arr({("GET", "series/507"): KENSHIN_1996, ("GET", "episode"): []}, []))
-    alt, _ = app._race_choice("sonarr", "u", "k", 507, KENSHIN_VERSIONS, {}, "a" * 40, "Rurouni Kenshin S01E05")
-    assert alt is KENSHIN_VERSIONS[0]
+    seerr["resultats"] = BUGS
+    monkeypatch.setattr(app, "_arr_request", faux_arr({("GET", "movie/90"): BUG}, []))
+    alt, _ = app._race_choice("u", "k", 90, BUG_VERSIONS, {}, "a" * 40, "Bug 2006")
+    assert alt is BUG_VERSIONS[0]
     with app.get_db() as conn:
         notes = conn.execute("SELECT decision, details, dry_run, rule FROM assist_log").fetchall()
     assert [(n[0], n[2], n[3]) for n in notes] == [("detrompe", 1, 6)]
-    assert "Rurouni.Kenshin.S01E05.FRENCH.DVDRip" in notes[0][1]
+    assert "Bug.2006.FRENCH.DVDRip" in notes[0][1]
 
 
 def test_regle2_retire_la_mauvaise_oeuvre(monkeypatch):

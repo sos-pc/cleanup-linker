@@ -2,7 +2,6 @@
 Règle 7, contrôle des prises : chaque prise de Sonarr et de Radarr passe par le détrompeur, la langue réelle, puis par
 la portée de son torrent. Et le jugement « sans titre » du détrompeur (Ray.2004, pris pour Ray Gunn).
 """
-import json
 import time
 
 import pytest
@@ -827,43 +826,3 @@ def test_passage_horaire_limite(monkeypatch):
     file = {h: [{"title": h, "movieId": 7}] for h in torrents}
     verdicts, _, _ = app.run_grab_sweep([("radarr", "u", "k", file)], {"apercu": False, "torrents": torrents})
     assert len(verdicts) == app._PRISES_MAX_PAR_PASSAGE
-
-
-# ── Règle 6 : la course tient ses épisodes tant que son verdict vaut pour elle ──
-
-ORIGINAL, EN_PLUS = "5a" * 20, "5b" * 20
-
-
-@pytest.fixture
-def course():
-    with app.get_db() as conn:
-        conn.execute("INSERT INTO dead_race (arr, media_id, episodes, original, hashes, tried, last_try) "
-                     "VALUES ('sonarr', 7, '[1]', ?, ?, '[]', 0)", (ORIGINAL, json.dumps([ORIGINAL, EN_PLUS])))
-    yield
-    with app.get_db() as conn:
-        conn.execute("DELETE FROM dead_race WHERE original = ?", (ORIGINAL,))
-
-
-def mort(maintenant):
-    return {"progress": 0.2, "added_on": maintenant - 30 * 86400, "last_activity": maintenant - 20 * 86400,
-            "state": "stalledDL", "num_seeds": 0, "dlspeed": 0, "downloaded": 1000}
-
-
-def test_la_version_prise_en_plus_morte_ne_tient_plus_ses_episodes(course):
-    """Mushi-Shi S02 : le verdict de la course est noté au nom de l'original, il vaut pour la version en plus."""
-    maintenant = time.time()
-    torrents = {ORIGINAL: mort(maintenant), EN_PLUS: mort(maintenant)}
-    assert not app._dead_waiting(EN_PLUS, torrents, maintenant)
-    app._assist_record(ORIGINAL, "sonarr", "Mushi-Shi S02", "dead-wait", "aucune autre version", False, 6)
-    assert app._dead_waiting(EN_PLUS, torrents, maintenant)
-    # Vivante, la version en plus tient toujours ses épisodes.
-    torrents[EN_PLUS] = dict(mort(maintenant), dlspeed=1000)
-    assert not app._dead_waiting(EN_PLUS, torrents, maintenant)
-
-
-def test_hors_course_le_verdict_d_un_autre_ne_compte_pas():
-    maintenant = time.time()
-    torrents = {ORIGINAL: mort(maintenant), EN_PLUS: mort(maintenant)}
-    app._assist_record(ORIGINAL, "sonarr", "x", "dead-wait", "", False, 6)
-    assert app._dead_waiting(ORIGINAL, torrents, maintenant)
-    assert not app._dead_waiting(EN_PLUS, torrents, maintenant)

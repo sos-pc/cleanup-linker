@@ -3,11 +3,12 @@ Pas de preuve, pas de geste : la règle 7 ne jette un téléchargement que si ri
 en place. Chaque cas rejoue l'un des retraits « inutile » faits en prod entre novembre et décembre 2026 : une seule
 perte, L'autre monde, une VF jugée sur le nom interne de son torrent.
 """
+import contextlib
 import os
 import time
 
 import pytest
-from faux import faux_arr
+from faux import FauxQbit, faux_arr
 
 import app
 
@@ -215,6 +216,58 @@ def test_sans_prise_le_refus_de_sonarr_suffit(sonarr):
     assert assister(ligne(note(WEB, 60), REFUS))["decision"] == "useless"
 
 
+# ── Une version ajoutée par la règle 4 ───────────────────────────────────────
+
+def ajouter(etape, jugement):
+    """Sonarr ne l'a pas prise lui-même : son jugement est celui que la règle 4 a noté en l'ajoutant."""
+    with app.get_db() as conn:
+        conn.execute("DELETE FROM pack_replace")
+    app._pack_register(377, 1, "trous-377-s1", {"hash": DL, "title": "Release", "jugement": app._jugement_arr(jugement)}, etape, {1, 2})
+
+
+@pytest.mark.parametrize("etape,jugement,place,decision", [
+    ("vo", note(WEB, 80, [JAPONAIS]), note(WEB, 1710, [FRANCAIS]), "useless"),       # la VF a fini avant la VO
+    ("trous", note(WEB, 1710, [FRANCAIS]), note(WEB, 1710, [FRANCAIS]), "useless"),  # deux VF qui se valent
+    ("trous", note(WEB, 1710, [FRANCAIS]), note(WEB, 80, [JAPONAIS]), "ignored"),    # une VF refusée devant une VO : à voir
+])
+def test_la_version_finie_en_second(sonarr, etape, jugement, place, decision):
+    """Sonarr la refuse. Elle part en corbeille, où elle seede, si la bibliothèque a vraiment mieux."""
+    ajouter(etape, jugement)
+    sonarr["en_place"] = en_place(place)
+    verdict = assister(ligne(note(WEB, 60), REFUS))
+    assert verdict["decision"] == decision
+    assert sonarr["corbeille"] == ([False] if decision == "useless" else [])
+    assert ("à voir à la main" in verdict["reason"]) is (decision == "ignored")
+
+
+@pytest.mark.parametrize("etape,cherches", [("vo", [[1, 2]]), ("trous", [])])
+def test_seule_une_vo_importee_est_cherchee_en_francais(sonarr, monkeypatch, etape, cherches):
+    """La version française est là : rien de plus à chercher, pas même l'épisode 3, que le pack a aussi et qu'un autre apporte."""
+    ajouter(etape, note(WEB, 80, [JAPONAIS]))
+    sonarr["en_place"] = en_place(note(WEB, 80))
+    commandes, avant = [], app._arr_request
+
+    def arr(methode, url, cle, route, **k):
+        if (methode, route) == ("POST", "command"):
+            return commandes.append(k["json"]["episodeIds"])
+        absent = [{"id": 3, "seasonNumber": 1, "episodeNumber": 3, "monitored": True, "airDateUtc": "2000-01-01T00:00:00Z"}]
+        return avant(methode, url, cle, route, **k) + (absent if route == "episode" else []) if route != "series/377" else SERIE
+
+    monkeypatch.setattr(app, "_arr_request", arr)
+    monkeypatch.setattr(app, "scan_video_files", lambda dossier: {os.stat(sonarr["video"]).st_ino: [sonarr["video"]]})
+    qb = FauxQbit()
+    qb.torrents = [{"hash": DL, "category": "Séries"}]
+    monkeypatch.setattr(app, "qbit_session", lambda: contextlib.nullcontext(qb))
+    clients = [{"name": "qBittorrent", "fields": [{"name": "tvImportedCategory", "value": "[seed] Séries"}]}]
+    ctx = {"torrents": {DL: {"hash": DL, "progress": 1, "category": "Séries", "save_path": "/tmp"}}, "categories": {"[seed] Séries": "/tmp"},
+           "dry_run": False, "apercu": False, "ecartees": {}}
+    lignes = ligne(note(WEB, 80), "x")
+    lignes.append(dict(lignes[0], episodeId=3))
+    verdict, _ = app._assist_download("sonarr", "http://sonarr.invalid", "k", DL, lignes, clients, {}, ctx)
+    assert verdict["decision"] == "seed" and qb.torrents[0]["category"] == "[seed] Séries"
+    assert commandes == cherches
+
+
 # ── Un téléchargement mort ───────────────────────────────────────────────────
 
 def mort(monkeypatch, prise_, file_, place, seuil=1600):
@@ -230,7 +283,7 @@ def mort(monkeypatch, prise_, file_, place, seuil=1600):
     monkeypatch.setattr(app, "IMPORT_ASSIST_INUTILE_DRY_RUN", False)
     records = [dict(file_, id=71, title="L.invitee.de.l.hiver.1997.VOSTF.BR.1080P", movieId=388, indexer="Tracker")]
     t = {"hash": DL, "name": "x", "progress": 0.4, "downloaded": 5, "added_on": time.time() - 101 * 86400}
-    verdict, _ = app._race_try("radarr", "http://radarr.invalid", "k", DL, records, None, 101 * 86400, False,
+    verdict, _ = app._race_try("http://radarr.invalid", "k", DL, records, None, 101 * 86400, False,
                                {"torrents": {DL: t}, "apercu": False})
     return verdict, [a[1] for a in retraits if a[0] == "DELETE"]
 

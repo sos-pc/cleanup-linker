@@ -77,7 +77,7 @@ def objet(arr: str, records: list[dict[str, Any]]) -> str:
     """
     Ce que sert un téléchargement : un film ou un épisode attendu (surveillé et
     sans fichier), un upgrade (tout a déjà un fichier), ou rien de surveillé.
-    Même définition que la règle 6 pour lancer une course.
+    Même définition que les règles 4 et 6 pour chercher une autre version.
     """
     cibles = [r.get("movie") or {} for r in records[:1]] if arr == "radarr" else [r.get("episode") or {} for r in records]
     if any(c.get("monitored") and not c.get("hasFile") for c in cibles):
@@ -161,7 +161,7 @@ def etat_serie(episodes: list[dict[str, Any]], par_episode: dict[int, list[dict[
         etats = {d["etat"] for d in par_episode.get(e["id"], [])}
         if "bloqué" in etats:
             compte["bloqué(s) à l'import"] += 1
-        elif "mort" in etats:
+        elif etats == {"mort"}:  # sinon une autre version arrive
             compte["mort(s)"] += 1
         elif etats:
             compte["en cours"] += 1

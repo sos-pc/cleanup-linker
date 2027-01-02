@@ -44,6 +44,8 @@ class FauxQbit:
                 voulus = set(params["hashes"].split("|"))
                 liste = [t for t in liste if t["hash"] in voulus]
             return Rep(liste)
+        if url.endswith("/torrents/categories"):
+            return Rep({})
         if url.endswith("/torrents/files"):
             return Rep([n if isinstance(n, dict) else {"name": n} for n in self.fichiers.get(params["hash"], [])])
         raise AssertionError("GET inattendu : " + url)
